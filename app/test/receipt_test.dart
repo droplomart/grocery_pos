@@ -192,4 +192,43 @@ void branchTests() {
     expect(data.recentBills.single.branchName, 'Branch 1');
     expect(data.recentBills.single.total, 84.50);
   });
+
+  group('PIN login role (v4)', () {
+    test('admin PIN lands as Admin with no branch', () {
+      final session = AuthSession.fromJson({
+        'token': 't',
+        'role': 'admin',
+        'branch_id': null,
+        'display_name': 'Admin',
+      });
+      expect(session.isAdmin, isTrue);
+      expect(session.branchId, isNull);
+      expect(session.displayName, 'Admin');
+    });
+
+    test('branch PIN lands locked to its branch', () {
+      final session = AuthSession.fromJson({
+        'token': 't',
+        'role': 'branch',
+        'branch_id': 3,
+        'display_name': 'Foodstuff',
+      });
+      expect(session.isAdmin, isFalse);
+      expect(session.branchId, 3);
+      expect(session.displayName, 'Foodstuff');
+    });
+
+    test('old server without role counts as admin', () {
+      final session = AuthSession.fromJson({'token': 't'});
+      expect(session.isAdmin, isTrue);
+      expect(session.displayName, 'Admin');
+    });
+
+    test('four PIN targets in order', () {
+      expect(kPinTargets.map((t) => t.key).toList(),
+          ['admin', 'branch_1', 'branch_2', 'branch_3']);
+      expect(kPinTargets.map((t) => t.label).toList(),
+          ['Admin', 'Main', 'Branch 1', 'Foodstuff']);
+    });
+  });
 }
