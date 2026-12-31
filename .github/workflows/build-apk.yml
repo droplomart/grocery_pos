@@ -25,6 +25,34 @@ jobs:
           channel: stable
           cache: true
 
+      # The Android scaffold is generated here so the repo only carries
+      # the Dart code; permissions and desugaring are patched in.
+      - name: Generate Android scaffold if missing
+        run: |
+          if [ ! -d app/android ]; then
+            flutter create --platforms=android --org com.droplomart --project-name grocery_pos /tmp/scaffold
+            cp -r /tmp/scaffold/android app/android
+            python3 - <<'PY'
+          import pathlib
+          m = pathlib.Path('app/android/app/src/main/AndroidManifest.xml')
+          s = m.read_text()
+          perms = ('    <uses-permission android:name="android.permission.INTERNET"/>\n'
+                   '    <uses-permission android:name="android.permission.CAMERA"/>\n'
+                   '    <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>\n'
+                   '    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED"/>\n')
+          s = s.replace('<application', perms + '    <application', 1)
+          s = s.replace('android:label="grocery_pos"', 'android:label="Tariq Hussan POS"')
+          m.write_text(s)
+          g = pathlib.Path('app/android/app/build.gradle.kts')
+          t = g.read_text()
+          t = t.replace('compileOptions {', 'compileOptions {\n        isCoreLibraryDesugaringEnabled = true', 1)
+          if 'desugar_jdk_libs' not in t:
+              t += '\ndependencies {\n    coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.4")\n}\n'
+          g.write_text(t)
+          print('Android scaffold patched')
+          PY
+          fi
+
       - name: Write android/local.properties
         run: |
           FLUTTER_SDK="$(dirname "$(dirname "$(which flutter)")")"
@@ -65,9 +93,9 @@ jobs:
           profile: pixel_6
           script: |
             adb install -r app/build/app/outputs/flutter-apk/app-debug.apk
-            adb shell am start -n com.droplomart.grocerypos/.MainActivity
+            adb shell am start -n com.droplomart.grocery_pos/.MainActivity
             sleep 20
-            adb shell pidof com.droplomart.grocerypos || (echo "App process died after launch" && adb logcat -d | tail -n 200 && exit 1)
+            adb shell pidof com.droplomart.grocery_pos || (echo "App process died after launch" && adb logcat -d | tail -n 200 && exit 1)
             if adb logcat -d | grep -q "FATAL EXCEPTION"; then echo "Fatal exception in logcat"; adb logcat -d | grep -A 20 "FATAL EXCEPTION"; exit 1; fi
             echo "Launch smoke test passed"
 
