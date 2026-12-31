@@ -39,7 +39,11 @@ jobs:
           perms = ('    <uses-permission android:name="android.permission.INTERNET"/>\n'
                    '    <uses-permission android:name="android.permission.CAMERA"/>\n'
                    '    <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>\n'
-                   '    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED"/>\n')
+                   '    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED"/>\n'
+                   '    <uses-permission android:name="android.permission.BLUETOOTH_CONNECT"/>\n'
+                   '    <uses-permission android:name="android.permission.BLUETOOTH_SCAN" android:usesPermissionFlags="neverForLocation"/>\n'
+                   '    <uses-permission android:name="android.permission.BLUETOOTH" android:maxSdkVersion="30"/>\n'
+                   '    <uses-permission android:name="android.permission.BLUETOOTH_ADMIN" android:maxSdkVersion="30"/>\n')
           s = s.replace('<application', perms + '    <application', 1)
           s = s.replace('android:label="grocery_pos"', 'android:label="Tariq Hussan POS"')
           m.write_text(s)
@@ -61,6 +65,12 @@ jobs:
       - name: Flutter pub get
         working-directory: app
         run: flutter pub get
+
+      # Android scaffold is generated in CI, so launcher icons are
+      # generated here from the committed 1024x1024 source icon.
+      - name: Generate launcher icons
+        working-directory: app
+        run: dart run flutter_launcher_icons
 
       - name: Analyze
         working-directory: app
