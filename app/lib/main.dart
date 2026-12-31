@@ -12,6 +12,7 @@ import 'api.dart';
 import 'image_white.dart';
 import 'models.dart';
 import 'notifications.dart';
+import 'printer.dart';
 import 'receipt.dart';
 
 void main() => runApp(const PosApp());
@@ -58,7 +59,7 @@ class _RootPageState extends State<RootPage> {
   int _tab = 0;
   List<Product> _products = [];
   List<Sale> _sales = [];
-  final Map<int, int> _cart = {};
+  final Map<int, double> _cart = {};
   bool _loadingProducts = false;
   bool _loadingSales = false;
   String? _offlineMessage;
@@ -157,10 +158,11 @@ class _RootPageState extends State<RootPage> {
     }
   }
 
-  int qtyOf(int productId) => _cart[productId] ?? 0;
+  double qtyOf(int productId) => _cart[productId] ?? 0;
 
-  void setQty(Product p, int qty) {
+  void setQty(Product p, double qty) {
     setState(() {
+      qty = (qty * 1000).round() / 1000;
       if (qty <= 0) {
         _cart.remove(p.id);
       } else {
@@ -349,15 +351,52 @@ class _LoginPageState extends State<LoginPage> {
 }
 
 class QtyStepper extends StatelessWidget {
-  final int qty;
-  final ValueChanged<int> onChanged;
+  final Product product;
+  final double qty;
+  final ValueChanged<double> onChanged;
   final bool big;
   const QtyStepper(
-      {super.key, required this.qty, required this.onChanged, this.big = false});
+      {super.key,
+      required this.product,
+      required this.qty,
+      required this.onChanged,
+      this.big = false});
+
+  Future<void> _editKg(BuildContext context) async {
+    final grams = TextEditingController(
+        text: qty > 0 ? (qty * 1000).round().toString() : '');
+    final result = await showDialog<double>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: Text('${product.name} — কত গ্রাম?'),
+        content: TextField(
+          controller: grams,
+          autofocus: true,
+          keyboardType: const TextInputType.numberWithOptions(decimal: true),
+          decoration: const InputDecoration(
+              labelText: 'গ্রাম (যেমন 500 = আধা কেজি)', suffixText: 'গ্রাম'),
+        ),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(context),
+              child: const Text('বাতিল')),
+          FilledButton(
+            onPressed: () {
+              final g = double.tryParse(grams.text.trim()) ?? 0;
+              Navigator.pop(context, g / 1000);
+            },
+            child: const Text('বসান'),
+          ),
+        ],
+      ),
+    );
+    if (result != null) onChanged(result);
+  }
 
   @override
   Widget build(BuildContext context) {
     final size = big ? 52.0 : 44.0;
+    final step = product.qtyStep;
     return Row(
       mainAxisSize: MainAxisSize.min,
       children: [
@@ -373,16 +412,20 @@ class QtyStepper extends StatelessWidget {
               shape: RoundedRectangleBorder(
                   borderRadius: BorderRadius.circular(10)),
             ),
-            onPressed: qty == 0 ? null : () => onChanged(qty - 1),
+            onPressed: qty == 0 ? null : () => onChanged(qty - step),
             child: const Icon(Icons.remove, size: 26),
           ),
         ),
         SizedBox(
-          width: 44,
-          child: Text('$qty',
-              textAlign: TextAlign.center,
-              style: TextStyle(
-                  fontSize: big ? 22 : 19, fontWeight: FontWeight.bold)),
+          width: 58,
+          child: InkWell(
+            onTap: product.isKg ? () => _editKg(context) : null,
+            child: Text(
+                product.isKg ? '${fmtQty(qty)} কেজি' : fmtQty(qty),
+                textAlign: TextAlign.center,
+                style: TextStyle(
+                    fontSize: big ? 20 : 17, fontWeight: FontWeight.bold)),
+          ),
         ),
         SizedBox(
           width: size,
@@ -394,7 +437,7 @@ class QtyStepper extends StatelessWidget {
               shape: RoundedRectangleBorder(
                   borderRadius: BorderRadius.circular(10)),
             ),
-            onPressed: () => onChanged(qty + 1),
+            onPressed: () => onChanged(qty + step),
             child: const Icon(Icons.add, size: 26),
           ),
         ),
@@ -439,8 +482,8 @@ String expiryText(Product p) {
 
 class ProductDetailsPage extends StatefulWidget {
   final Product product;
-  final int Function(int id) qtyOf;
-  final void Function(Product p, int qty) setQty;
+  final double Function(int id) qtyOf;
+  final void Function(Product p, double qty) setQty;
   const ProductDetailsPage(
       {super.key,
       required this.product,
@@ -481,10 +524,17 @@ class _ProductDetailsPageState extends State<ProductDetailsPage> {
           const Divider(height: 28),
           row('Barcode', p.barcode ?? '—'),
           row('Category', p.category ?? '—'),
-          row('ক্রয় মূল্য', aed(p.purchasePrice)),
-          row('বিক্রি মূল্য', aed(p.sellingPrice)),
-          row('লাভ', aed(p.profit)),
-          row('Stock', '${p.stock}টি'),
+          row('একক', p.isKg
+              ? 'কেজি'
+              : p.isBundle
+                  ? 'Bundle (${p.bundleQty} পিস)'
+                  : 'পিস'),
+          row('ক্রয় মূল্য', p.isKg
+              ? '${aed(p.purchasePrice)} / কেজি'
+              : aed(p.purchasePrice)),
+          row('বিক্রি মূল্য', p.priceLabel(aed)),
+          row('লাভ', p.isKg ? '${aed(p.profit)} / কেজি' : aed(p.profit)),
+          row('Stock', '${fmtQty(p.stock)} ${p.unitWord}'),
           row('Expiry', expiryText(p)),
           if (p.description != null && p.description!.isNotEmpty)
             row('বিবরণ', p.description!),
@@ -492,6 +542,7 @@ class _ProductDetailsPageState extends State<ProductDetailsPage> {
           Center(
             child: QtyStepper(
               big: true,
+              product: p,
               qty: widget.qtyOf(p.id),
               onChanged: (q) => setState(() => widget.setQty(p, q)),
             ),
@@ -561,9 +612,9 @@ Future<String?> scanBarcode(BuildContext context) {
 class BillPage extends StatefulWidget {
   final Api api;
   final List<Product> products;
-  final Map<int, int> cart;
-  final int Function(int id) qtyOf;
-  final void Function(Product p, int qty) setQty;
+  final Map<int, double> cart;
+  final double Function(int id) qtyOf;
+  final void Function(Product p, double qty) setQty;
   final bool loading;
   final String? offlineMessage;
   final Future<void> Function() onRefresh;
@@ -597,7 +648,7 @@ class _BillPageState extends State<BillPage> {
       .toList();
 
   double get _subtotal => _cartProducts.fold(
-      0.0, (sum, p) => sum + p.sellingPrice * widget.qtyOf(p.id));
+      0.0, (sum, p) => sum + p.amountFor(widget.qtyOf(p.id)));
 
   double get _discountAmount {
     final v = double.tryParse(_discount.text.trim()) ?? 0;
@@ -620,7 +671,7 @@ class _BillPageState extends State<BillPage> {
       if (p.barcode == code) found = p;
     }
     if (found != null) {
-      widget.setQty(found, widget.qtyOf(found.id) + 1);
+      widget.setQty(found, widget.qtyOf(found.id) + found.qtyStep);
       showMsg(context, '${found.name} বিলে যোগ হয়েছে।');
     } else {
       final saved = await Navigator.of(context).push<bool>(
@@ -662,6 +713,9 @@ class _BillPageState extends State<BillPage> {
       _cash.clear();
       setState(() => _discountType = 'none');
       widget.onSaleDone();
+      final printMsg = await PrinterService.autoPrintSale(sale);
+      if (!mounted) return;
+      if (printMsg != null) showMsg(context, printMsg);
       await Navigator.of(context).push(
         MaterialPageRoute(builder: (_) => ReceiptPage(sale: sale)),
       );
@@ -752,11 +806,12 @@ class _BillPageState extends State<BillPage> {
                                               fontWeight: FontWeight.bold,
                                               fontSize: 16)),
                                       Text(
-                                          '${aed(p.sellingPrice)}  •  Stock ${p.stock}',
+                                          '${p.priceLabel(aed)}  •  ${p.stockLabel}',
                                           style: const TextStyle(fontSize: 14)),
                                       const SizedBox(height: 6),
                                       Center(
                                         child: QtyStepper(
+                                          product: p,
                                           qty: widget.qtyOf(p.id),
                                           onChanged: (q) =>
                                               widget.setQty(p, q),
@@ -797,9 +852,8 @@ class _BillPageState extends State<BillPage> {
                               children: [
                                 Expanded(
                                     child: Text(
-                                        '${p.name} × ${widget.qtyOf(p.id)}')),
-                                Text(aed(
-                                    p.sellingPrice * widget.qtyOf(p.id))),
+                                        '${p.name} × ${fmtQty(widget.qtyOf(p.id))} ${p.unitWord}')),
+                                Text(aed(p.amountFor(widget.qtyOf(p.id)))),
                               ],
                             ))
                         .toList(),
@@ -919,6 +973,24 @@ class ReceiptPage extends StatelessWidget {
           SizedBox(
             height: 54,
             child: FilledButton.icon(
+              onPressed: () async {
+                final settings = await PrinterSettings.load();
+                final error =
+                    await PrinterService.printSale(sale, settings);
+                if (context.mounted) {
+                  showMsg(context,
+                      error ?? 'Receipt print হয়েছে।');
+                }
+              },
+              icon: const Icon(Icons.print),
+              label:
+                  const Text('Print করুন', style: TextStyle(fontSize: 18)),
+            ),
+          ),
+          const SizedBox(height: 12),
+          SizedBox(
+            height: 54,
+            child: OutlinedButton.icon(
               onPressed: () => Share.share(text,
                   subject: 'Receipt No ${sale.receiptNo}'),
               icon: const Icon(Icons.share),
@@ -935,8 +1007,8 @@ class ReceiptPage extends StatelessWidget {
 class ProductsPage extends StatefulWidget {
   final Api api;
   final List<Product> products;
-  final int Function(int id) qtyOf;
-  final void Function(Product p, int qty) setQty;
+  final double Function(int id) qtyOf;
+  final void Function(Product p, double qty) setQty;
   final bool loading;
   final String? offlineMessage;
   final Future<void> Function() onRefresh;
@@ -1030,7 +1102,7 @@ class _ProductsPageState extends State<ProductsPage> {
                                     style: const TextStyle(
                                         fontWeight: FontWeight.bold)),
                                 subtitle: Text(
-                                    '${aed(p.sellingPrice)} • Stock ${p.stock}\n${expiryText(p)}'),
+                                    '${p.priceLabel(aed)} • ${p.stockLabel}\n${expiryText(p)}'),
                                 isThreeLine: true,
                                 trailing: IconButton(
                                   icon: const Icon(Icons.edit, size: 28),
@@ -1082,7 +1154,10 @@ class _ProductFormPageState extends State<ProductFormPage> {
   final _description = TextEditingController();
   final _purchase = TextEditingController();
   final _selling = TextEditingController();
+  final _bundleQty = TextEditingController();
+  final _bundlePrice = TextEditingController();
   final _stock = TextEditingController();
+  String _unitType = 'piece'; // piece | bundle | kg
   DateTime? _expiry;
 
   Uint8List? _mainBytes;
@@ -1106,7 +1181,10 @@ class _ProductFormPageState extends State<ProductFormPage> {
       _description.text = p.description ?? '';
       _purchase.text = p.purchasePrice.toStringAsFixed(2);
       _selling.text = p.sellingPrice.toStringAsFixed(2);
-      _stock.text = '${p.stock}';
+      _unitType = p.unitType;
+      _bundleQty.text = p.bundleQty?.toString() ?? '';
+      _bundlePrice.text = p.bundlePrice?.toStringAsFixed(2) ?? '';
+      _stock.text = fmtQty(p.stock);
       _expiry = p.expiry;
       _mainUrl = p.imageUrl;
       _frontUrl = p.frontImageUrl;
@@ -1249,6 +1327,15 @@ class _ProductFormPageState extends State<ProductFormPage> {
           'সতর্কতা: এই barcode দিয়ে আগেই "${_duplicate!.name}" আছে।');
       return;
     }
+    if (_unitType == 'bundle') {
+      final bq = int.tryParse(_bundleQty.text.trim()) ?? 0;
+      final bp = double.tryParse(_bundlePrice.text.trim()) ?? 0;
+      if (bq < 2 || bp <= 0) {
+        showMsg(context,
+            'Bundle-এর জন্য কত পিস ও bundle-এর দাম ঠিকমতো দিন (যেমন ২ পিস ১ AED)।');
+        return;
+      }
+    }
     setState(() => _busy = true);
     try {
       var mainUrl = _mainUrl;
@@ -1275,7 +1362,13 @@ class _ProductFormPageState extends State<ProductFormPage> {
           'description': _description.text.trim(),
           'purchase_price': double.tryParse(_purchase.text.trim()) ?? 0,
           'selling_price': double.tryParse(_selling.text.trim()) ?? 0,
-          'stock': int.tryParse(_stock.text.trim()) ?? 0,
+          'unit_type': _unitType,
+          'bundle_qty':
+              _unitType == 'bundle' ? int.tryParse(_bundleQty.text.trim()) : null,
+          'bundle_price': _unitType == 'bundle'
+              ? double.tryParse(_bundlePrice.text.trim())
+              : null,
+          'stock': double.tryParse(_stock.text.trim()) ?? 0,
           'expiry_date': _expiry == null
               ? null
               : '${_expiry!.year.toString().padLeft(4, '0')}-'
@@ -1496,6 +1589,51 @@ class _ProductFormPageState extends State<ProductFormPage> {
             decoration: const InputDecoration(labelText: 'বিবরণ / details'),
           ),
           const SizedBox(height: 12),
+          const Text('বিক্রির একক',
+              style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
+          const SizedBox(height: 8),
+          SegmentedButton<String>(
+            segments: const [
+              ButtonSegment(value: 'piece', label: Text('পিস')),
+              ButtonSegment(value: 'bundle', label: Text('Bundle')),
+              ButtonSegment(value: 'kg', label: Text('কেজি')),
+            ],
+            selected: {_unitType},
+            onSelectionChanged: (sel) =>
+                setState(() => _unitType = sel.first),
+          ),
+          if (_unitType == 'bundle') ...[
+            const SizedBox(height: 12),
+            Row(
+              children: [
+                Expanded(
+                  child: TextField(
+                    controller: _bundleQty,
+                    keyboardType: TextInputType.number,
+                    decoration: const InputDecoration(
+                        labelText: 'কত পিসে bundle *', hintText: 'যেমন 2'),
+                  ),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: TextField(
+                    controller: _bundlePrice,
+                    keyboardType:
+                        const TextInputType.numberWithOptions(decimal: true),
+                    decoration: const InputDecoration(
+                        labelText: 'Bundle-এর দাম (AED) *',
+                        hintText: 'যেমন 1.00'),
+                  ),
+                ),
+              ],
+            ),
+            const Padding(
+              padding: EdgeInsets.only(top: 6),
+              child: Text(
+                  'যেমন ২ পিস ১ AED হলে ১ পিস ০.৫০, ৩ পিস ১.৫০ — অনুপাতে হিসাব হবে।'),
+            ),
+          ],
+          const SizedBox(height: 12),
           Row(
             children: [
               Expanded(
@@ -1503,8 +1641,10 @@ class _ProductFormPageState extends State<ProductFormPage> {
                   controller: _purchase,
                   keyboardType:
                       const TextInputType.numberWithOptions(decimal: true),
-                  decoration:
-                      const InputDecoration(labelText: 'ক্রয় মূল্য (AED)'),
+                  decoration: InputDecoration(
+                      labelText: _unitType == 'kg'
+                          ? 'ক্রয় মূল্য (AED/কেজি)'
+                          : 'ক্রয় মূল্য (AED/পিস)'),
                 ),
               ),
               const SizedBox(width: 12),
@@ -1513,8 +1653,12 @@ class _ProductFormPageState extends State<ProductFormPage> {
                   controller: _selling,
                   keyboardType:
                       const TextInputType.numberWithOptions(decimal: true),
-                  decoration:
-                      const InputDecoration(labelText: 'বিক্রি মূল্য (AED) *'),
+                  decoration: InputDecoration(
+                      labelText: _unitType == 'kg'
+                          ? 'বিক্রি মূল্য (AED/কেজি) *'
+                          : _unitType == 'bundle'
+                              ? 'বিক্রি মূল্য (AED/পিস, ঐচ্ছিক)'
+                              : 'বিক্রি মূল্য (AED) *'),
                 ),
               ),
             ],
@@ -1525,8 +1669,11 @@ class _ProductFormPageState extends State<ProductFormPage> {
               Expanded(
                 child: TextField(
                   controller: _stock,
-                  keyboardType: TextInputType.number,
-                  decoration: const InputDecoration(labelText: 'Stock (পিস)'),
+                  keyboardType:
+                      const TextInputType.numberWithOptions(decimal: true),
+                  decoration: InputDecoration(
+                      labelText:
+                          _unitType == 'kg' ? 'Stock (কেজি)' : 'Stock (পিস)'),
                 ),
               ),
               const SizedBox(width: 12),
@@ -1571,8 +1718,8 @@ class _ProductFormPageState extends State<ProductFormPage> {
 
 class ExpiryPage extends StatelessWidget {
   final List<Product> products;
-  final int Function(int id) qtyOf;
-  final void Function(Product p, int qty) setQty;
+  final double Function(int id) qtyOf;
+  final void Function(Product p, double qty) setQty;
   final Future<void> Function() onRefresh;
   const ExpiryPage({
     super.key,
@@ -1614,7 +1761,7 @@ class ExpiryPage extends StatelessWidget {
                       child: ProductImage(product: p, height: 52)),
                   title: Text(p.name,
                       style: const TextStyle(fontWeight: FontWeight.bold)),
-                  subtitle: Text('${expiryText(p)} • Stock ${p.stock}'),
+                  subtitle: Text('${expiryText(p)} • ${p.stockLabel}'),
                   onTap: () => Navigator.of(context).push(
                     MaterialPageRoute(
                       builder: (_) => ProductDetailsPage(
@@ -1695,7 +1842,7 @@ class SalesPage extends StatelessWidget {
                   title: Text('Receipt No ${s.receiptNo} — ${aed(s.total)}',
                       style: const TextStyle(fontWeight: FontWeight.bold)),
                   subtitle: Text(
-                      '${s.createdAt} • ${s.itemCount}টি পণ্য'
+                      '${s.createdAt} • ${fmtQty(s.itemCount)} পণ্য'
                       '${s.discountAmount > 0 ? ' • Discount ${aed(s.discountAmount)}' : ''}'),
                   trailing: const Icon(Icons.chevron_right),
                   onTap: () => Navigator.of(context).push(
@@ -1721,6 +1868,54 @@ class _SettingsPageState extends State<SettingsPage> {
   final _current = TextEditingController();
   final _newPin = TextEditingController();
   bool _busy = false;
+  PrinterSettings _printer = const PrinterSettings();
+  List<dynamic> _devices = [];
+  bool _loadingDevices = false;
+  bool _printingTest = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _loadPrinter();
+  }
+
+  Future<void> _loadPrinter() async {
+    final settings = await PrinterSettings.load();
+    if (mounted) setState(() => _printer = settings);
+  }
+
+  Future<void> _savePrinter(PrinterSettings settings) async {
+    setState(() => _printer = settings);
+    await settings.save();
+  }
+
+  Future<void> _refreshDevices() async {
+    setState(() => _loadingDevices = true);
+    try {
+      final devices = await PrinterService.pairedDevices();
+      if (!mounted) return;
+      setState(() => _devices = devices);
+      if (devices.isEmpty) {
+        showMsg(context,
+            'কোনো paired Bluetooth device পাওয়া যায়নি। আগে ফোনের Bluetooth settings থেকে printer pair করুন।');
+      }
+    } catch (_) {
+      if (mounted) {
+        showMsg(context,
+            'Bluetooth device তালিকা আনা যায়নি। Bluetooth চালু ও permission দেওয়া আছে কিনা দেখুন।');
+      }
+    } finally {
+      if (mounted) setState(() => _loadingDevices = false);
+    }
+  }
+
+  Future<void> _testPrint() async {
+    setState(() => _printingTest = true);
+    final error = await PrinterService.printTest(_printer);
+    if (!mounted) return;
+    setState(() => _printingTest = false);
+    showMsg(context, error ?? 'Test print হয়েছে।');
+  }
 
   Future<void> _changePin() async {
     if (_current.text.trim().isEmpty || _newPin.text.trim().length < 4) {
@@ -1775,6 +1970,73 @@ class _SettingsPageState extends State<SettingsPage> {
             ),
           ),
           const Divider(height: 48),
+          const Text('Printer (Bluetooth thermal)',
+              style: TextStyle(fontSize: 20, fontWeight: FontWeight.bold)),
+          const SizedBox(height: 8),
+          Text(_printer.mac == null
+              ? 'কোনো printer বাছাই করা নেই। Printer আগে ফোনের Bluetooth settings থেকে pair করুন, তারপর এখানে বেছে নিন।'
+              : 'বাছাই করা printer: ${_printer.name ?? ''} (${_printer.mac})'),
+          const SizedBox(height: 12),
+          SizedBox(
+            height: 52,
+            child: OutlinedButton.icon(
+              onPressed: _loadingDevices ? null : _refreshDevices,
+              icon: _loadingDevices
+                  ? const SizedBox(
+                      width: 20,
+                      height: 20,
+                      child: CircularProgressIndicator(strokeWidth: 2))
+                  : const Icon(Icons.bluetooth_searching),
+              label: const Text('Paired device খুঁজুন',
+                  style: TextStyle(fontSize: 17)),
+            ),
+          ),
+          ..._devices.map((d) => RadioListTile<String>(
+                value: d.macAdress as String,
+                groupValue: _printer.mac,
+                title: Text((d.name as String?)?.isNotEmpty == true
+                    ? d.name as String
+                    : 'Bluetooth device'),
+                subtitle: Text(d.macAdress as String),
+                onChanged: (mac) {
+                  if (mac == null) return;
+                  _savePrinter(
+                      _printer.copyWith(mac: mac, name: d.name as String?));
+                  showMsg(context, 'Printer save হয়েছে।');
+                },
+              )),
+          const SizedBox(height: 12),
+          const Text('কাগজের মাপ', style: TextStyle(fontSize: 16)),
+          const SizedBox(height: 8),
+          SegmentedButton<int>(
+            segments: const [
+              ButtonSegment(value: 58, label: Text('58mm')),
+              ButtonSegment(value: 80, label: Text('80mm')),
+            ],
+            selected: {_printer.paperMm},
+            onSelectionChanged: (sel) =>
+                _savePrinter(_printer.copyWith(paperMm: sel.first)),
+          ),
+          SwitchListTile(
+            contentPadding: EdgeInsets.zero,
+            title: const Text('বিল হলে অটোমেটিক print',
+                style: TextStyle(fontSize: 17)),
+            subtitle: const Text(
+                'Printer লাগানো থাকলে বিল save হলেই receipt print হবে'),
+            value: _printer.autoPrint,
+            onChanged: (v) =>
+                _savePrinter(_printer.copyWith(autoPrint: v)),
+          ),
+          SizedBox(
+            height: 52,
+            child: FilledButton.icon(
+              onPressed: _printingTest ? null : _testPrint,
+              icon: const Icon(Icons.print),
+              label: Text(_printingTest ? 'Print হচ্ছে…' : 'Test print',
+                  style: const TextStyle(fontSize: 17)),
+            ),
+          ),
+          const Divider(height: 48),
           SizedBox(
             height: 54,
             child: OutlinedButton.icon(
@@ -1789,7 +2051,7 @@ class _SettingsPageState extends State<SettingsPage> {
           ),
           const SizedBox(height: 24),
           const Text(
-              'Tariq Hussan POS v1.0.0\nServer: grocery.droplomart.com/pos'),
+              'Tariq Hussan POS v1.1.0\nServer: grocery.droplomart.com/pos'),
         ],
       ),
     );

@@ -45,8 +45,10 @@ class Api {
       if (r.statusCode == 401 && error == 'unauthorized') {
         onUnauthorized?.call();
       }
+      final code = body['error_code'] as String?;
       throw ApiException(
-        (body['message'] as String?) ?? 'কিছু একটা সমস্যা হয়েছে।',
+        ((body['message'] as String?) ?? 'কিছু একটা সমস্যা হয়েছে।') +
+            (code != null && code.isNotEmpty ? ' (ত্রুটি কোড: $code)' : ''),
         error: error,
         statusCode: r.statusCode,
       );
@@ -117,7 +119,7 @@ class Api {
       final streamed = await req.send();
       return http.Response.fromStream(streamed);
     });
-    return body['url'] as String;
+    return normalizeImageUrl(body['url'] as String?) ?? (body['url'] as String);
   }
 
   /// Returns details map with name/category/description/expiry_date
@@ -146,7 +148,7 @@ class Api {
   }
 
   Future<Sale> createSale({
-    required List<Map<String, int>> items,
+    required List<Map<String, dynamic>> items,
     required String discountType,
     required double discountValue,
     required double cashReceived,
