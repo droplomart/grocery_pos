@@ -40,6 +40,54 @@ Branch branchById(int id) =>
 
 String branchNameFor(int id) => branchById(id).name;
 
+/// Who is logged in, decided by which PIN was given (v4):
+/// Admin PIN = every branch; a branch PIN = only that branch.
+class AuthSession {
+  final String token;
+  final String role; // 'admin' | 'branch'
+  final int? branchId; // null for admin
+  final String displayName; // 'Admin' | 'Main' | 'Branch 1' | 'Foodstuff'
+  const AuthSession({
+    required this.token,
+    required this.role,
+    required this.branchId,
+    required this.displayName,
+  });
+
+  bool get isAdmin => role == 'admin';
+
+  factory AuthSession.fromJson(Map<String, dynamic> j) {
+    final role = (j['role'] as String?) == 'branch' ? 'branch' : 'admin';
+    final branchId = j['branch_id'] is num
+        ? (j['branch_id'] as num).toInt()
+        : null;
+    return AuthSession(
+      token: j['token'] as String,
+      role: role,
+      branchId: role == 'branch' ? branchId : null,
+      displayName: (j['display_name'] as String?) ??
+          (role == 'admin'
+              ? 'Admin'
+              : branchNameFor(branchId ?? 1)),
+    );
+  }
+}
+
+/// One PIN that can be set in Settings (Admin + 3 branches).
+class PinTarget {
+  final String key; // admin | branch_1 | branch_2 | branch_3
+  final String label;
+  final int? branchId;
+  const PinTarget(this.key, this.label, this.branchId);
+}
+
+const List<PinTarget> kPinTargets = [
+  PinTarget('admin', 'Admin', null),
+  PinTarget('branch_1', 'Main', 1),
+  PinTarget('branch_2', 'Branch 1', 2),
+  PinTarget('branch_3', 'Foodstuff', 3),
+];
+
 double _asDouble(Object? v) =>
     v is num ? v.toDouble() : (double.tryParse('${v ?? ''}') ?? 0);
 int _asInt(Object? v) =>

@@ -127,6 +127,42 @@ class BranchSwitcher extends StatelessWidget {
   }
 }
 
+/// Branch PIN login: no switcher, just where you are (locked).
+class LockedBranchChip extends StatelessWidget {
+  final String branchName;
+  const LockedBranchChip({super.key, required this.branchName});
+
+  @override
+  Widget build(BuildContext context) {
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        const Icon(Icons.storefront, color: _green, size: 22),
+        const SizedBox(width: 6),
+        Container(
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 7),
+          decoration: BoxDecoration(
+            color: _green,
+            borderRadius: BorderRadius.circular(999),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(branchName,
+                  style: const TextStyle(
+                      color: Colors.white,
+                      fontSize: 16,
+                      fontWeight: FontWeight.bold)),
+              const SizedBox(width: 6),
+              const Icon(Icons.lock, color: Colors.white, size: 16),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+}
+
 class RootPage extends StatefulWidget {
   const RootPage({super.key});
   @override
@@ -142,6 +178,13 @@ class _RootPageState extends State<RootPage> {
   /// Opens on the bill screen, like a POS should.
   int _tab = 1;
   int _branchId = 1;
+
+  /// Who logged in (v4): 'admin' sees every branch; 'branch' is
+  /// locked to _authBranchId — the PIN decided, no switcher.
+  String _role = 'admin';
+  int? _authBranchId;
+  String _displayName = 'Admin';
+  bool get _isAdmin => _role == 'admin';
   int _dashboardReload = 0;
   List<Product> _products = [];
   List<Sale> _sales = [];
@@ -166,8 +209,16 @@ class _RootPageState extends State<RootPage> {
     final prefs = await SharedPreferences.getInstance();
     _token = prefs.getString('pos_token');
     _api.token = _token;
+    _role = prefs.getString('pos_role') == 'branch' ? 'branch' : 'admin';
+    _authBranchId = prefs.getInt('pos_auth_branch_id');
+    _displayName = prefs.getString('pos_display_name') ??
+        (_isAdmin ? 'Admin' : branchNameFor(_authBranchId ?? 1));
     final savedBranch = prefs.getInt('pos_branch_id') ?? 1;
     _branchId = kBranches.any((b) => b.id == savedBranch) ? savedBranch : 1;
+    if (!_isAdmin && _authBranchId != null) {
+      // Branch PIN: always its own branch, whatever was saved.
+      _branchId = _authBranchId!;
+    }
     final cached = prefs.getString('pos_products_cache_$_branchId') ??
         (_branchId == 1 ? prefs.getString('pos_products_cache') : null);
     if (cached != null) {
@@ -185,24 +236,53 @@ class _RootPageState extends State<RootPage> {
     }
   }
 
-  Future<void> _onLoggedIn(String token) async {
+  Future<void> _onLoggedIn(AuthSession session) async {
     final prefs = await SharedPreferences.getInstance();
-    await prefs.setString('pos_token', token);
+    await prefs.setString('pos_token', session.token);
+    await prefs.setString('pos_role', session.role);
+    await prefs.setString('pos_display_name', session.displayName);
+    if (session.branchId != null) {
+      await prefs.setInt('pos_auth_branch_id', session.branchId!);
+      await prefs.setInt('pos_branch_id', session.branchId!);
+    } else {
+      await prefs.remove('pos_auth_branch_id');
+    }
     setState(() {
-      _token = token;
-      _api.token = token;
+      _token = session.token;
+      _api.token = session.token;
+      _role = session.role;
+      _authBranchId = session.branchId;
+      _displayName = session.displayName;
+      if (session.branchId != null) _branchId = session.branchId!;
+      _cart.clear();
+      _tab = 1;
+      _dashboardReload++;
     });
+    showMsg(context, '${session.displayName} হিসেবে ঢুকেছেন।');
     await _loadProducts();
     _loadSales();
   }
 
   Future<void> _logout({bool expired = false}) async {
+    if (!expired && _token != null) {
+      try {
+        await _api.logout();
+      } catch (_) {
+        // Offline: local logout still happens; token expires alone.
+      }
+    }
     final prefs = await SharedPreferences.getInstance();
     await prefs.remove('pos_token');
+    await prefs.remove('pos_role');
+    await prefs.remove('pos_auth_branch_id');
+    await prefs.remove('pos_display_name');
     if (!mounted) return;
     setState(() {
       _token = null;
       _api.token = null;
+      _role = 'admin';
+      _authBranchId = null;
+      _displayName = 'Admin';
       _cart.clear();
       _tab = 1;
     });
@@ -212,7 +292,7 @@ class _RootPageState extends State<RootPage> {
   /// Switch branch: cart is cleared (confirmed first when the
   /// bill has items), choice is remembered, everything reloads.
   Future<void> _switchBranch(int branchId) async {
-    if (branchId == _branchId) return;
+    if (!_isAdmin || branchId == _branchId) return;
     if (_cart.isNotEmpty) {
       final ok = await showDialog<bool>(
         context: context,
@@ -252,6 +332,10 @@ class _RootPageState extends State<RootPage> {
   /// Restore a held bill: switch to its branch (no confirm —
   /// the bill screen already asked) and put its cart back.
   Future<void> _restoreHeld(int branchId, Map<int, double> cart) async {
+    if (!_isAdmin && branchId != _authBranchId) {
+      showMsg(context, 'ওই held বিলটা অন্য branch-এর।');
+      return;
+    }
     setState(() {
       _cart
         ..clear()
@@ -332,6 +416,9 @@ class _RootPageState extends State<RootPage> {
         builder: (_) => SettingsPage(
           api: _api,
           branchId: _branchId,
+          role: _role,
+          authBranchId: _authBranchId,
+          displayName: _displayName,
           onLogout: () => _logout(),
         ),
       ),
@@ -354,13 +441,17 @@ class _RootPageState extends State<RootPage> {
     }
     final pages = [
       DashboardPage(
-        key: ValueKey('dashboard-$_branchId-$_dashboardReload'),
+        key: ValueKey(
+            'dashboard-$_role-$_branchId-$_dashboardReload'),
         api: _api,
         currentBranchId: _branchId,
+        isAdmin: _isAdmin,
+        lockedBranchId: _isAdmin ? null : _authBranchId,
       ),
       BillPage(
         api: _api,
         branchId: _branchId,
+        canEditProducts: _isAdmin,
         products: _products,
         cart: _cart,
         qtyOf: qtyOf,
@@ -383,6 +474,7 @@ class _RootPageState extends State<RootPage> {
       ProductsPage(
         api: _api,
         branchId: _branchId,
+        canEdit: _isAdmin,
         products: _products,
         qtyOf: qtyOf,
         setQty: setQty,
@@ -414,7 +506,7 @@ class _RootPageState extends State<RootPage> {
           children: [
             const Text('TARIQ HUSSAN GROCERY',
                 style: TextStyle(fontSize: 17, fontWeight: FontWeight.bold)),
-            Text('$_branchName • Sajja, Sharjah',
+            Text('$_displayName • $_branchName • Sajja, Sharjah',
                 style: const TextStyle(fontSize: 13)),
           ],
         ),
@@ -431,8 +523,10 @@ class _RootPageState extends State<RootPage> {
           Container(
             color: Colors.white,
             padding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
-            child: BranchSwitcher(
-                branchId: _branchId, onChanged: _switchBranch),
+            child: _isAdmin
+                ? BranchSwitcher(
+                    branchId: _branchId, onChanged: _switchBranch)
+                : LockedBranchChip(branchName: _branchName),
           ),
           Expanded(child: IndexedStack(index: _tab, children: pages)),
         ],
@@ -571,7 +665,8 @@ class _RootPageState extends State<RootPage> {
                   const Spacer(),
                   Padding(
                     padding: const EdgeInsets.all(16),
-                    child: Text('Branch: $_branchName\nSajja, Sharjah\nPOS v2.0.0',
+                    child: Text(
+                        '$_displayName • Branch: $_branchName\nSajja, Sharjah\nPOS v2.1.0',
                         style: const TextStyle(
                             color: Colors.white70, fontSize: 13)),
                   ),
@@ -595,15 +690,22 @@ class _RootPageState extends State<RootPage> {
                                   fontSize: 21,
                                   fontWeight: FontWeight.bold,
                                   color: _greenDark)),
-                          Text('$_branchName • Sajja, Sharjah',
+                          Text('$_displayName • $_branchName • Sajja, Sharjah',
                               style: TextStyle(
                                   fontSize: 14, color: Colors.grey.shade700)),
                         ],
                       ),
                       const SizedBox(width: 24),
                       Expanded(
-                        child: BranchSwitcher(
-                            branchId: _branchId, onChanged: _switchBranch),
+                        child: _isAdmin
+                            ? BranchSwitcher(
+                                branchId: _branchId,
+                                onChanged: _switchBranch)
+                            : Align(
+                                alignment: Alignment.centerLeft,
+                                child: LockedBranchChip(
+                                    branchName: _branchName),
+                              ),
                       ),
                     ],
                   ),
@@ -618,23 +720,38 @@ class _RootPageState extends State<RootPage> {
   }
 }
 
+/// Professional PIN login: shop logo, big PIN dots and a number
+/// pad. The PIN decides the place — Admin, Main, Branch 1 or
+/// Foodstuff — there is no branch picker here.
 class LoginPage extends StatefulWidget {
   final Api api;
-  final Future<void> Function(String token) onLoggedIn;
+  final Future<void> Function(AuthSession session) onLoggedIn;
   const LoginPage({super.key, required this.api, required this.onLoggedIn});
   @override
   State<LoginPage> createState() => _LoginPageState();
 }
 
 class _LoginPageState extends State<LoginPage> {
-  final _pin = TextEditingController();
+  String _pin = '';
   bool _busy = false;
   String? _error;
 
+  void _press(String digit) {
+    if (_busy || _pin.length >= 8) return;
+    setState(() {
+      _pin += digit;
+      _error = null;
+    });
+  }
+
+  void _backspace() {
+    if (_busy || _pin.isEmpty) return;
+    setState(() => _pin = _pin.substring(0, _pin.length - 1));
+  }
+
   Future<void> _submit() async {
-    final pin = _pin.text.trim();
-    if (pin.isEmpty) {
-      setState(() => _error = 'PIN দিন।');
+    if (_pin.length < 4) {
+      setState(() => _error = 'কমপক্ষে 4 সংখ্যার PIN দিন।');
       return;
     }
     setState(() {
@@ -642,60 +759,188 @@ class _LoginPageState extends State<LoginPage> {
       _error = null;
     });
     try {
-      final token = await widget.api.login(pin);
-      await widget.onLoggedIn(token);
+      final session = await widget.api.login(_pin);
+      await widget.onLoggedIn(session);
     } on ApiException catch (e) {
-      if (mounted) setState(() => _error = e.message);
+      if (mounted) {
+        setState(() {
+          _error = e.message;
+          _pin = '';
+        });
+      }
     } finally {
       if (mounted) setState(() => _busy = false);
     }
   }
 
+  Widget _padButton(String label, VoidCallback? onTap,
+      {IconData? icon, bool filled = false}) {
+    return Padding(
+      padding: const EdgeInsets.all(6),
+      child: Material(
+        color: filled ? _green : Colors.white,
+        borderRadius: BorderRadius.circular(18),
+        elevation: 1,
+        child: InkWell(
+          borderRadius: BorderRadius.circular(18),
+          onTap: _busy ? null : onTap,
+          child: SizedBox(
+            height: 68,
+            child: Center(
+              child: icon != null
+                  ? Icon(icon,
+                      size: 30,
+                      color: filled ? Colors.white : _greenDark)
+                  : Text(label,
+                      style: TextStyle(
+                          fontSize: 28,
+                          fontWeight: FontWeight.bold,
+                          color: filled ? Colors.white : _greenDark)),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      body: SafeArea(
-        child: Center(
-          child: SingleChildScrollView(
-            padding: const EdgeInsets.all(24),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                const CircleAvatar(radius: 44, backgroundColor: _green,
-                    child: Icon(Icons.storefront, size: 48, color: Colors.white)),
-                const SizedBox(height: 12),
-                const Text('Tariq Hussan Grocery',
-                    style:
-                        TextStyle(fontSize: 24, fontWeight: FontWeight.bold)),
-                const Text('POS — PIN দিয়ে ঢুকুন',
-                    style: TextStyle(fontSize: 17)),
-                const SizedBox(height: 28),
-                TextField(
-                  controller: _pin,
-                  obscureText: true,
-                  keyboardType: TextInputType.number,
-                  textAlign: TextAlign.center,
-                  style: const TextStyle(fontSize: 26, letterSpacing: 6),
-                  decoration: const InputDecoration(labelText: 'PIN'),
-                  onSubmitted: (_) => _submit(),
+      body: Container(
+        decoration: const BoxDecoration(
+          gradient: LinearGradient(
+            begin: Alignment.topCenter,
+            end: Alignment.bottomCenter,
+            colors: [_greenDark, _green, _bg],
+            stops: [0, 0.42, 0.42],
+          ),
+        ),
+        child: SafeArea(
+          child: Center(
+            child: SingleChildScrollView(
+              padding: const EdgeInsets.all(20),
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 420),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    ClipRRect(
+                      borderRadius: BorderRadius.circular(28),
+                      child: Image.asset('assets/icon.png',
+                          width: 104, height: 104, fit: BoxFit.cover),
+                    ),
+                    const SizedBox(height: 14),
+                    const Text('TARIQ HUSSAN GROCERY',
+                        textAlign: TextAlign.center,
+                        style: TextStyle(
+                            color: Colors.white,
+                            fontSize: 24,
+                            fontWeight: FontWeight.bold,
+                            letterSpacing: 0.5)),
+                    const Text('GROCERY / FOODSTUFF • Sajja, Sharjah',
+                        textAlign: TextAlign.center,
+                        style: TextStyle(color: Colors.white70, fontSize: 14)),
+                    const SizedBox(height: 26),
+                    Card(
+                      margin: EdgeInsets.zero,
+                      child: Padding(
+                        padding: const EdgeInsets.fromLTRB(18, 20, 18, 14),
+                        child: Column(
+                          children: [
+                            const Text('PIN দিয়ে ঢুকুন',
+                                style: TextStyle(
+                                    fontSize: 20,
+                                    fontWeight: FontWeight.bold,
+                                    color: _greenDark)),
+                            const SizedBox(height: 4),
+                            const Text(
+                              'Admin / Main / Branch 1 / Foodstuff — '
+                              'যার PIN, সে শুধু ওই জায়গাতেই যাবে',
+                              textAlign: TextAlign.center,
+                              style: TextStyle(fontSize: 13.5),
+                            ),
+                            const SizedBox(height: 16),
+                            // PIN dots (at least 4, grows with entry).
+                            Row(
+                              mainAxisAlignment: MainAxisAlignment.center,
+                              children: [
+                                for (var i = 0;
+                                    i < (_pin.length < 4 ? 4 : _pin.length);
+                                    i++)
+                                  Container(
+                                    width: 18,
+                                    height: 18,
+                                    margin: const EdgeInsets.symmetric(
+                                        horizontal: 7),
+                                    decoration: BoxDecoration(
+                                      shape: BoxShape.circle,
+                                      color: i < _pin.length
+                                          ? _green
+                                          : Colors.transparent,
+                                      border: Border.all(
+                                          color: _green, width: 2),
+                                    ),
+                                  ),
+                              ],
+                            ),
+                            if (_error != null) ...[
+                              const SizedBox(height: 12),
+                              Text(_error!,
+                                  textAlign: TextAlign.center,
+                                  style: const TextStyle(
+                                      color: Colors.red, fontSize: 16)),
+                            ],
+                            const SizedBox(height: 14),
+                            for (final row in [
+                              ['1', '2', '3'],
+                              ['4', '5', '6'],
+                              ['7', '8', '9'],
+                            ])
+                              Row(
+                                children: [
+                                  for (final d in row)
+                                    Expanded(
+                                        child: _padButton(
+                                            d, () => _press(d))),
+                                ],
+                              ),
+                            Row(
+                              children: [
+                                Expanded(
+                                    child: _padButton('', _backspace,
+                                        icon: Icons.backspace_outlined)),
+                                Expanded(
+                                    child: _padButton(
+                                        '0', () => _press('0'))),
+                                Expanded(
+                                  child: _busy
+                                      ? const Padding(
+                                          padding: EdgeInsets.all(6),
+                                          child: SizedBox(
+                                            height: 68,
+                                            child: Center(
+                                              child:
+                                                  CircularProgressIndicator(
+                                                      color: _green),
+                                            ),
+                                          ),
+                                        )
+                                      : _padButton('', _submit,
+                                          icon: Icons.arrow_forward,
+                                          filled: true),
+                                ),
+                              ],
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 16),
+                    const Text('Tariq Hussan POS v2.1.0',
+                        style: TextStyle(color: Colors.black54)),
+                  ],
                 ),
-                if (_error != null) ...[
-                  const SizedBox(height: 12),
-                  Text(_error!,
-                      style: const TextStyle(color: Colors.red, fontSize: 16)),
-                ],
-                const SizedBox(height: 20),
-                SizedBox(
-                  width: double.infinity,
-                  height: 56,
-                  child: FilledButton(
-                    onPressed: _busy ? null : _submit,
-                    child: _busy
-                        ? const CircularProgressIndicator(color: Colors.white)
-                        : const Text('ঢুকুন', style: TextStyle(fontSize: 20)),
-                  ),
-                ),
-              ],
+              ),
             ),
           ),
         ),
@@ -1037,6 +1282,9 @@ class HeldBill {
 class BillPage extends StatefulWidget {
   final Api api;
   final int branchId;
+
+  /// Admin only: unknown barcode may open the add-product form.
+  final bool canEditProducts;
   final List<Product> products;
   final Map<int, double> cart;
   final double Function(int id) qtyOf;
@@ -1053,6 +1301,7 @@ class BillPage extends StatefulWidget {
     super.key,
     required this.api,
     required this.branchId,
+    this.canEditProducts = true,
     required this.products,
     required this.cart,
     required this.qtyOf,
@@ -1172,6 +1421,9 @@ class _BillPageState extends State<BillPage> {
     if (found != null) {
       widget.setQty(found, widget.qtyOf(found.id) + found.qtyStep);
       showMsg(context, '${found.name} বিলে যোগ হয়েছে।');
+    } else if (!widget.canEditProducts) {
+      showMsg(context,
+          'এই barcode-এর product নেই। নতুন product শুধু Admin যোগ করতে পারবে।');
     } else {
       final saved = await Navigator.of(context).push<bool>(
         MaterialPageRoute(
@@ -1265,6 +1517,12 @@ class _BillPageState extends State<BillPage> {
     if (mounted) setState(() => _held = bills);
   }
 
+  /// Held bills this user may see: Admin all, a branch PIN only
+  /// its own branch's (other branches' held bills stay saved).
+  List<HeldBill> get _visibleHeld => widget.canEditProducts
+      ? _held
+      : _held.where((b) => b.branchId == widget.branchId).toList();
+
   void _showHeld() {
     showModalBottomSheet<void>(
       context: context,
@@ -1277,11 +1535,11 @@ class _BillPageState extends State<BillPage> {
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                Text('Held বিল (${_held.length})',
+                Text('Held বিল (${_visibleHeld.length})',
                     style: const TextStyle(
                         fontSize: 20, fontWeight: FontWeight.bold)),
                 const SizedBox(height: 8),
-                if (_held.isEmpty)
+                if (_visibleHeld.isEmpty)
                   const Padding(
                     padding: EdgeInsets.symmetric(vertical: 24),
                     child: Text('কোনো held বিল নেই।',
@@ -1293,7 +1551,7 @@ class _BillPageState extends State<BillPage> {
                       maxHeight: MediaQuery.sizeOf(sheetContext).height * 0.55),
                   child: ListView(
                     shrinkWrap: true,
-                    children: _held
+                    children: _visibleHeld
                         .map((bill) => Card(
                               child: ListTile(
                                 leading: const Icon(Icons.pause_circle,
@@ -1677,8 +1935,8 @@ class _BillPageState extends State<BillPage> {
                 ),
                 const Spacer(),
                 Badge(
-                  isLabelVisible: _held.isNotEmpty,
-                  label: Text('${_held.length}'),
+                  isLabelVisible: _visibleHeld.isNotEmpty,
+                  label: Text('${_visibleHeld.length}'),
                   child: OutlinedButton.icon(
                     onPressed: _showHeld,
                     icon: const Icon(Icons.pause_circle, color: _orange),
@@ -1945,18 +2203,26 @@ class _BillPageState extends State<BillPage> {
 class DashboardPage extends StatefulWidget {
   final Api api;
 
+  /// Admin sees every branch; a branch PIN only its own.
+  final bool isAdmin;
+  final int? lockedBranchId;
+
   /// Branch currently selected in the app (report printing
   /// falls back to this branch's printer for "all branches").
   final int currentBranchId;
   const DashboardPage(
-      {super.key, required this.api, required this.currentBranchId});
+      {super.key,
+      required this.api,
+      required this.currentBranchId,
+      this.isAdmin = true,
+      this.lockedBranchId});
   @override
   State<DashboardPage> createState() => _DashboardPageState();
 }
 
 class _DashboardPageState extends State<DashboardPage> {
-  /// 0 = সব branch, else branch id.
-  int _filter = 0;
+  /// 0 = সব branch (Admin only), else branch id.
+  late int _filter = widget.lockedBranchId ?? 0;
   DashboardData? _data;
   bool _loading = true;
   String? _error;
@@ -2237,6 +2503,13 @@ class _DashboardPageState extends State<DashboardPage> {
             ],
           ),
           const SizedBox(height: 8),
+          if (!widget.isAdmin)
+            Align(
+              alignment: Alignment.centerLeft,
+              child: LockedBranchChip(
+                  branchName: branchNameFor(_filter)),
+            )
+          else
           SingleChildScrollView(
             scrollDirection: Axis.horizontal,
             child: Row(
@@ -2513,6 +2786,9 @@ class ReceiptPage extends StatelessWidget {
 class ProductsPage extends StatefulWidget {
   final Api api;
   final int branchId;
+
+  /// Admin only: add/edit buttons. Branch users can only view.
+  final bool canEdit;
   final List<Product> products;
   final double Function(int id) qtyOf;
   final void Function(Product p, double qty) setQty;
@@ -2523,6 +2799,7 @@ class ProductsPage extends StatefulWidget {
     super.key,
     required this.api,
     required this.branchId,
+    this.canEdit = true,
     required this.products,
     required this.qtyOf,
     required this.setQty,
@@ -2562,13 +2839,16 @@ class _ProductsPageState extends State<ProductsPage> {
             (p.category ?? '').toLowerCase().contains(q))
         .toList();
     return Scaffold(
-      floatingActionButton: FloatingActionButton.extended(
-        backgroundColor: _orange,
-        foregroundColor: Colors.white,
-        onPressed: () => _openForm(),
-        icon: const Icon(Icons.add),
-        label: const Text('নতুন product', style: TextStyle(fontSize: 17)),
-      ),
+      floatingActionButton: widget.canEdit
+          ? FloatingActionButton.extended(
+              backgroundColor: _orange,
+              foregroundColor: Colors.white,
+              onPressed: () => _openForm(),
+              icon: const Icon(Icons.add),
+              label:
+                  const Text('নতুন product', style: TextStyle(fontSize: 17)),
+            )
+          : null,
       body: Column(
         children: [
           if (widget.offlineMessage != null)
@@ -2627,11 +2907,16 @@ class _ProductsPageState extends State<ProductsPage> {
                                 subtitle: Text(
                                     '${p.priceLabel(aed)} • ${p.stockLabel}\n${expiryText(p)}'),
                                 isThreeLine: true,
-                                trailing: IconButton(
-                                  icon: const Icon(Icons.edit, size: 28),
-                                  tooltip: 'সম্পাদনা',
-                                  onPressed: () => _openForm(product: p),
-                                ),
+                                trailing: widget.canEdit
+                                    ? IconButton(
+                                        icon:
+                                            const Icon(Icons.edit, size: 28),
+                                        tooltip: 'সম্পাদনা',
+                                        onPressed: () =>
+                                            _openForm(product: p),
+                                      )
+                                    : const Icon(Icons.lock_outline,
+                                        size: 24, color: Colors.grey),
                                 onTap: () => Navigator.of(context).push(
                                   MaterialPageRoute(
                                     builder: (_) => ProductDetailsPage(
@@ -3423,33 +3708,59 @@ class SalesPage extends StatelessWidget {
 class SettingsPage extends StatefulWidget {
   final Api api;
 
-  /// Branch selected in the app; its printer is shown first,
-  /// but any branch's printer can be set from here.
+  /// Branch selected in the app; its printer is shown first.
   final int branchId;
+
+  /// Who logged in (v4): admin manages all 4 PINs and every
+  /// branch's printer; a branch user only its own PIN/printer.
+  final String role;
+  final int? authBranchId;
+  final String displayName;
   final VoidCallback onLogout;
   const SettingsPage(
       {super.key,
       required this.api,
       required this.branchId,
+      this.role = 'admin',
+      this.authBranchId,
+      this.displayName = 'Admin',
       required this.onLogout});
   @override
   State<SettingsPage> createState() => _SettingsPageState();
 }
 
 class _SettingsPageState extends State<SettingsPage> {
-  final _current = TextEditingController();
-  final _newPin = TextEditingController();
   bool _busy = false;
+  Map<String, bool> _pinStatus = {};
   PrinterSettings _printer = const PrinterSettings();
   late int _printerBranch = widget.branchId;
   List<dynamic> _devices = [];
   bool _loadingDevices = false;
   bool _printingTest = false;
 
+  bool get _isAdmin => widget.role == 'admin';
+
+  /// PIN rows this user may manage.
+  List<PinTarget> get _pinTargets => _isAdmin
+      ? kPinTargets
+      : kPinTargets
+          .where((t) => t.branchId == widget.authBranchId)
+          .toList();
+
   @override
   void initState() {
     super.initState();
     _loadPrinter();
+    _loadPinStatus();
+  }
+
+  Future<void> _loadPinStatus() async {
+    try {
+      final status = await widget.api.fetchPinStatus();
+      if (mounted) setState(() => _pinStatus = status);
+    } catch (_) {
+      // Status is a hint only; setting a PIN still works.
+    }
   }
 
   Future<void> _loadPrinter() async {
@@ -3490,24 +3801,102 @@ class _SettingsPageState extends State<SettingsPage> {
     showMsg(context, error ?? 'Test print হয়েছে।');
   }
 
-  Future<void> _changePin() async {
-    if (_current.text.trim().isEmpty || _newPin.text.trim().length < 4) {
+  /// Set/change one PIN. The caller proves who they are with
+  /// their own current PIN (Admin PIN for admin, own PIN for a
+  /// branch user); the server enforces the same rule.
+  Future<void> _setPin(PinTarget target) async {
+    final current = TextEditingController();
+    final newPin = TextEditingController();
+    final isSet = _pinStatus[target.key] == true;
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: Text('${target.label}-এর PIN ${isSet ? 'বদলান' : 'বসান'}'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text(
+              _isAdmin
+                  ? 'আপনার Admin PIN দিয়ে নিশ্চিত করুন।'
+                  : 'আপনার বর্তমান PIN দিয়ে নিশ্চিত করুন।',
+              style: const TextStyle(fontSize: 15),
+            ),
+            const SizedBox(height: 14),
+            TextField(
+              controller: current,
+              obscureText: true,
+              keyboardType: TextInputType.number,
+              decoration: InputDecoration(
+                  labelText: _isAdmin ? 'Admin PIN' : 'বর্তমান PIN'),
+            ),
+            const SizedBox(height: 12),
+            TextField(
+              controller: newPin,
+              obscureText: true,
+              keyboardType: TextInputType.number,
+              decoration: InputDecoration(
+                  labelText:
+                      '${target.label}-এর নতুন PIN (কমপক্ষে 4 সংখ্যা)'),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(dialogContext, false),
+              child: const Text('বাতিল')),
+          FilledButton(
+              onPressed: () => Navigator.pop(dialogContext, true),
+              child: const Text('PIN বসান')),
+        ],
+      ),
+    );
+    if (ok != true || !mounted) return;
+    if (current.text.trim().isEmpty || newPin.text.trim().length < 4) {
       showMsg(context, 'বর্তমান PIN ও কমপক্ষে 4 সংখ্যার নতুন PIN দিন।');
       return;
     }
     setState(() => _busy = true);
     try {
-      await widget.api.changePin(_current.text.trim(), _newPin.text.trim());
+      await widget.api.changePin(current.text.trim(), newPin.text.trim(),
+          target: target.key);
       if (!mounted) return;
-      _current.clear();
-      _newPin.clear();
+      setState(() => _pinStatus = {..._pinStatus, target.key: true});
       showMsg(context,
-          'PIN বদলে গেছে। এই ফোনের login থাকবে, অন্য সব login বন্ধ হয়ে গেছে।');
+          '${target.label}-এর PIN বসে গেছে। ওই PIN দিয়ে শুধু ${target.label}-এই ঢোকা যাবে।');
+      _loadPinStatus();
     } on ApiException catch (e) {
       if (mounted) showMsg(context, e.message);
     } finally {
       if (mounted) setState(() => _busy = false);
     }
+  }
+
+  Widget _pinRow(PinTarget target) {
+    final isSet = _pinStatus[target.key] == true;
+    return Card(
+      margin: const EdgeInsets.symmetric(vertical: 5),
+      child: ListTile(
+        leading: CircleAvatar(
+          backgroundColor:
+              target.key == 'admin' ? _orange : _green,
+          child: Icon(
+              target.key == 'admin'
+                  ? Icons.admin_panel_settings
+                  : Icons.storefront,
+              color: Colors.white),
+        ),
+        title: Text('${target.label} PIN',
+            style: const TextStyle(
+                fontSize: 18, fontWeight: FontWeight.bold)),
+        subtitle: Text(isSet
+            ? 'PIN বসানো আছে'
+            : 'PIN বসানো হয়নি — এই জায়গায় এখনো ঢোকা যাবে না'),
+        trailing: FilledButton(
+          onPressed: _busy ? null : () => _setPin(target),
+          child: Text(isSet ? 'বদলান' : 'বসান'),
+        ),
+      ),
+    );
   }
 
   @override
@@ -3517,31 +3906,36 @@ class _SettingsPageState extends State<SettingsPage> {
       body: ListView(
         padding: const EdgeInsets.all(16),
         children: [
-          const Text('PIN বদলান',
-              style: TextStyle(fontSize: 20, fontWeight: FontWeight.bold)),
-          const SizedBox(height: 12),
-          TextField(
-            controller: _current,
-            obscureText: true,
-            keyboardType: TextInputType.number,
-            decoration: const InputDecoration(labelText: 'বর্তমান PIN'),
-          ),
-          const SizedBox(height: 12),
-          TextField(
-            controller: _newPin,
-            obscureText: true,
-            keyboardType: TextInputType.number,
-            decoration:
-                const InputDecoration(labelText: 'নতুন PIN (কমপক্ষে 4 সংখ্যা)'),
-          ),
-          const SizedBox(height: 16),
-          SizedBox(
-            height: 54,
-            child: FilledButton(
-              onPressed: _busy ? null : _changePin,
-              child: const Text('PIN বদলান', style: TextStyle(fontSize: 18)),
+          Card(
+            margin: EdgeInsets.zero,
+            color: _green,
+            child: ListTile(
+              leading: const Icon(Icons.person, color: Colors.white, size: 32),
+              title: Text(widget.displayName,
+                  style: const TextStyle(
+                      color: Colors.white,
+                      fontSize: 20,
+                      fontWeight: FontWeight.bold)),
+              subtitle: Text(
+                  _isAdmin
+                      ? 'Admin — সব branch দেখা যাবে'
+                      : '${widget.displayName} branch — শুধু এই branch',
+                  style: const TextStyle(color: Colors.white70)),
             ),
           ),
+          const SizedBox(height: 20),
+          Text(_isAdmin ? 'PIN ব্যবস্থা (৪টা জায়গা)' : 'আমার PIN',
+              style:
+                  const TextStyle(fontSize: 20, fontWeight: FontWeight.bold)),
+          const SizedBox(height: 4),
+          Text(
+              _isAdmin
+                  ? 'প্রতিটা জায়গার আলাদা PIN। যার PIN, সে শুধু ওই '
+                      'জায়গাতেই যাবে।'
+                  : 'নিজের branch-এর PIN বদলাতে পারবেন।',
+              style: const TextStyle(fontSize: 15)),
+          const SizedBox(height: 8),
+          for (final target in _pinTargets) _pinRow(target),
           const Divider(height: 48),
           Text(
               'Printer — Branch: ${branchNameFor(_printerBranch)} '
@@ -3549,33 +3943,35 @@ class _SettingsPageState extends State<SettingsPage> {
               style:
                   const TextStyle(fontSize: 20, fontWeight: FontWeight.bold)),
           const SizedBox(height: 8),
-          const Text(
-              'প্রতিটা branch-এর printer আলাদা save হয়। কোন branch-এর '
-              'printer বসাবেন বেছে নিন:'),
-          const SizedBox(height: 8),
-          Wrap(
-            spacing: 8,
-            children: [
-              for (final b in kBranches)
-                ChoiceChip(
-                  label: Text(b.name,
-                      style: const TextStyle(
-                          fontSize: 16, fontWeight: FontWeight.bold)),
-                  selected: _printerBranch == b.id,
-                  selectedColor: _green,
-                  labelStyle: TextStyle(
-                      color:
-                          _printerBranch == b.id ? Colors.white : _greenDark),
-                  backgroundColor: Colors.white,
-                  showCheckmark: false,
-                  onSelected: (_) {
-                    setState(() => _printerBranch = b.id);
-                    _loadPrinter();
-                  },
-                ),
-            ],
-          ),
-          const SizedBox(height: 12),
+          if (_isAdmin) ...[
+            const Text(
+                'প্রতিটা branch-এর printer আলাদা save হয়। কোন branch-এর '
+                'printer বসাবেন বেছে নিন:'),
+            const SizedBox(height: 8),
+            Wrap(
+              spacing: 8,
+              children: [
+                for (final b in kBranches)
+                  ChoiceChip(
+                    label: Text(b.name,
+                        style: const TextStyle(
+                            fontSize: 16, fontWeight: FontWeight.bold)),
+                    selected: _printerBranch == b.id,
+                    selectedColor: _green,
+                    labelStyle: TextStyle(
+                        color:
+                            _printerBranch == b.id ? Colors.white : _greenDark),
+                    backgroundColor: Colors.white,
+                    showCheckmark: false,
+                    onSelected: (_) {
+                      setState(() => _printerBranch = b.id);
+                      _loadPrinter();
+                    },
+                  ),
+              ],
+            ),
+            const SizedBox(height: 12),
+          ],
           Text(_printer.mac == null
               ? '${branchNameFor(_printerBranch)} branch-এর কোনো printer বাছাই করা নেই। Printer আগে ফোনের Bluetooth settings থেকে pair করুন, তারপর এখানে বেছে নিন।'
               : '${branchNameFor(_printerBranch)} branch-এর printer: ${_printer.name ?? ''} (${_printer.mac})'),
@@ -3654,7 +4050,7 @@ class _SettingsPageState extends State<SettingsPage> {
           ),
           const SizedBox(height: 24),
           const Text(
-              'Tariq Hussan POS v2.0.0\nServer: grocery.droplomart.com/pos'),
+              'Tariq Hussan POS v2.1.0\nServer: grocery.droplomart.com/pos'),
         ],
       ),
     );

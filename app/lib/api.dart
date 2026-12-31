@@ -71,13 +71,34 @@ class Api {
     return _decode(r);
   }
 
-  Future<String> login(String pin) async {
+  /// PIN decides the place: Admin, Main, Branch 1 or Foodstuff.
+  Future<AuthSession> login(String pin) async {
     final body = await _send(() => http.post(
           Uri.parse('$baseUrl/login.php'),
           headers: _headers,
           body: jsonEncode({'pin': pin}),
         ));
-    return body['token'] as String;
+    return AuthSession.fromJson(body);
+  }
+
+  /// End the session on the server too (best effort by caller).
+  Future<void> logout() async {
+    await _send(() => http.post(
+          Uri.parse('$baseUrl/logout.php'),
+          headers: _headers,
+          body: jsonEncode({}),
+        ));
+  }
+
+  /// Which PINs are set: target key -> bool (never the PINs).
+  Future<Map<String, bool>> fetchPinStatus() async {
+    final body = await _send(() => http.get(
+          Uri.parse('$baseUrl/settings.php'),
+          headers: _headers,
+        ));
+    final raw = body['pin_status'];
+    if (raw is! Map) return {};
+    return raw.map((k, v) => MapEntry('$k', v == true));
   }
 
   /// Products with stock for [branchId] only.
@@ -197,12 +218,17 @@ class Api {
     return DashboardData.fromJson(body);
   }
 
-  Future<void> changePin(String currentPin, String newPin) async {
+  /// Set/change one PIN. [target] is 'admin' | 'branch_1' |
+  /// 'branch_2' | 'branch_3'; omit for the caller's own PIN.
+  /// Admin may set any; a branch user only its own (server checks).
+  Future<void> changePin(String currentPin, String newPin,
+      {String? target}) async {
     await _send(() => http.post(
           Uri.parse('$baseUrl/settings.php'),
           headers: _headers,
           body: jsonEncode({
             'action': 'change_pin',
+            if (target != null) 'target': target,
             'current_pin': currentPin,
             'new_pin': newPin,
           }),
