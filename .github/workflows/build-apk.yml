@@ -58,14 +58,6 @@ jobs:
           FLUTTER_SDK="$(dirname "$(dirname "$(which flutter)")")"
           printf 'flutter.sdk=%s\nsdk.dir=%s\n' "$FLUTTER_SDK" "$ANDROID_HOME" > app/android/local.properties
 
-      # The repo does not commit the Gradle wrapper jar; generate it.
-      - uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: '8.10.2'
-      - name: Generate Gradle wrapper
-        working-directory: app/android
-        run: gradle wrapper --gradle-version 8.10.2
-
       - name: Flutter pub get
         working-directory: app
         run: flutter pub get
