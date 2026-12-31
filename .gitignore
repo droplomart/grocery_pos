@@ -1,0 +1,5 @@
+backups/
+*.zip
+backend/pos/config.php
+backend/pos/uploads/products/*
+!backend/pos/uploads/products/.gitkeep
