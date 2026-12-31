@@ -80,9 +80,10 @@ class Api {
     return body['token'] as String;
   }
 
-  Future<List<Product>> fetchProducts() async {
+  /// Products with stock for [branchId] only.
+  Future<List<Product>> fetchProducts(int branchId) async {
     final body = await _send(() => http.get(
-          Uri.parse('$baseUrl/products.php'),
+          Uri.parse('$baseUrl/products.php?branch_id=$branchId'),
           headers: _headers,
         ));
     return ((body['products'] as List?) ?? [])
@@ -90,13 +91,17 @@ class Api {
         .toList();
   }
 
-  Future<Product> saveProduct(Map<String, dynamic> data, {int? id}) async {
+  /// Save a product; [branchId] says whose stock [data]'s
+  /// stock value belongs to.
+  Future<Product> saveProduct(Map<String, dynamic> data,
+      {int? id, required int branchId}) async {
     final isUpdate = id != null;
     final body = await _send(() => http.post(
           Uri.parse(
               '$baseUrl/products.php${isUpdate ? '?action=update' : ''}'),
           headers: _headers,
-          body: jsonEncode({...data, if (isUpdate) 'id': id}),
+          body: jsonEncode(
+              {...data, 'branch_id': branchId, if (isUpdate) 'id': id}),
         ));
     return Product.fromJson(Map<String, dynamic>.from(body['product'] as Map));
   }
@@ -148,6 +153,7 @@ class Api {
   }
 
   Future<Sale> createSale({
+    required int branchId,
     required List<Map<String, dynamic>> items,
     required String discountType,
     required double discountValue,
@@ -157,6 +163,7 @@ class Api {
           Uri.parse('$baseUrl/sales.php'),
           headers: _headers,
           body: jsonEncode({
+            'branch_id': branchId,
             'items': items,
             'discount_type': discountType,
             'discount_value': discountValue,
@@ -166,14 +173,28 @@ class Api {
     return Sale.fromJson(Map<String, dynamic>.from(body['sale'] as Map));
   }
 
-  Future<List<Sale>> fetchSales() async {
+  /// Sales for [branchId]; omit (or 0) for all branches.
+  Future<List<Sale>> fetchSales([int? branchId]) async {
+    final query =
+        (branchId != null && branchId > 0) ? '?branch_id=$branchId' : '';
     final body = await _send(() => http.get(
-          Uri.parse('$baseUrl/sales.php'),
+          Uri.parse('$baseUrl/sales.php$query'),
           headers: _headers,
         ));
     return ((body['sales'] as List?) ?? [])
         .map((e) => Sale.fromJson(Map<String, dynamic>.from(e as Map)))
         .toList();
+  }
+
+  /// Dashboard for [branchId]; omit (or 0) for all branches.
+  Future<DashboardData> fetchDashboard([int? branchId]) async {
+    final query =
+        (branchId != null && branchId > 0) ? '?branch_id=$branchId' : '';
+    final body = await _send(() => http.get(
+          Uri.parse('$baseUrl/dashboard.php$query'),
+          headers: _headers,
+        ));
+    return DashboardData.fromJson(body);
   }
 
   Future<void> changePin(String currentPin, String newPin) async {

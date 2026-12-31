@@ -20,6 +20,31 @@ String? normalizeImageUrl(String? url) {
   return '$host/pos$path';
 }
 
+/// One shop branch. Product list is shared; stock, sales,
+/// receipt numbers and the chosen printer are per branch.
+class Branch {
+  final int id;
+  final String name;
+  const Branch(this.id, this.name);
+}
+
+/// The 3 branches: 1=Main, 2=Branch 1, 3=Foodstuff.
+const List<Branch> kBranches = [
+  Branch(1, 'Main'),
+  Branch(2, 'Branch 1'),
+  Branch(3, 'Foodstuff'),
+];
+
+Branch branchById(int id) =>
+    kBranches.firstWhere((b) => b.id == id, orElse: () => kBranches.first);
+
+String branchNameFor(int id) => branchById(id).name;
+
+double _asDouble(Object? v) =>
+    v is num ? v.toDouble() : (double.tryParse('${v ?? ''}') ?? 0);
+int _asInt(Object? v) =>
+    v is num ? v.toInt() : (int.tryParse('${v ?? ''}') ?? 0);
+
 /// Format a quantity: whole numbers without decimals, else trimmed.
 String fmtQty(double v) {
   if (v == v.roundToDouble()) return v.toInt().toString();
@@ -45,6 +70,10 @@ class Product {
   final String? frontImageUrl;
   final String? backImageUrl;
 
+  /// Branch this product row's stock belongs to.
+  final int branchId;
+  final String branchName;
+
   const Product({
     required this.id,
     required this.name,
@@ -61,6 +90,8 @@ class Product {
     this.imageUrl,
     this.frontImageUrl,
     this.backImageUrl,
+    this.branchId = 1,
+    this.branchName = 'Main',
   });
 
   bool get isKg => unitType == 'kg';
@@ -124,6 +155,9 @@ class Product {
         imageUrl: normalizeImageUrl(j['image_url'] as String?),
         frontImageUrl: normalizeImageUrl(j['front_image_url'] as String?),
         backImageUrl: normalizeImageUrl(j['back_image_url'] as String?),
+        branchId: _asInt(j['branch_id'] ?? 1),
+        branchName: (j['branch_name'] as String?) ??
+            branchNameFor(_asInt(j['branch_id'] ?? 1)),
       );
 
   Map<String, dynamic> toJson() => {
@@ -142,6 +176,8 @@ class Product {
         'image_url': imageUrl,
         'front_image_url': frontImageUrl,
         'back_image_url': backImageUrl,
+        'branch_id': branchId,
+        'branch_name': branchName,
       };
 }
 
@@ -187,6 +223,8 @@ class Sale {
   final double itemCount;
   final String createdAt;
   final List<SaleItem> items;
+  final int branchId;
+  final String branchName;
 
   const Sale({
     required this.id,
@@ -203,6 +241,8 @@ class Sale {
     required this.itemCount,
     required this.createdAt,
     required this.items,
+    this.branchId = 1,
+    this.branchName = 'Main',
   });
 
   factory Sale.fromJson(Map<String, dynamic> j) => Sale(
@@ -222,5 +262,183 @@ class Sale {
         items: ((j['items'] as List?) ?? [])
             .map((e) => SaleItem.fromJson(Map<String, dynamic>.from(e as Map)))
             .toList(),
+        // Old sales have no branch: they belong to Main.
+        branchId: _asInt(j['branch_id'] ?? 1),
+        branchName: (j['branch_name'] as String?) ??
+            branchNameFor(_asInt(j['branch_id'] ?? 1)),
+      );
+}
+
+// ---- Dashboard (GET dashboard.php) ----
+
+class DashboardToday {
+  final double sales;
+  final int bills;
+  final double profit;
+  final double vat;
+  final double cash;
+  final double items;
+  const DashboardToday({
+    this.sales = 0,
+    this.bills = 0,
+    this.profit = 0,
+    this.vat = 0,
+    this.cash = 0,
+    this.items = 0,
+  });
+  factory DashboardToday.fromJson(Map<String, dynamic> j) => DashboardToday(
+        sales: _asDouble(j['sales']),
+        bills: _asInt(j['bills']),
+        profit: _asDouble(j['profit']),
+        vat: _asDouble(j['vat']),
+        cash: _asDouble(j['cash']),
+        items: _asDouble(j['items']),
+      );
+}
+
+class DaySales {
+  final String date;
+  final double sales;
+  final int bills;
+  const DaySales({required this.date, this.sales = 0, this.bills = 0});
+  factory DaySales.fromJson(Map<String, dynamic> j) => DaySales(
+        date: (j['date'] ?? '') as String,
+        sales: _asDouble(j['sales']),
+        bills: _asInt(j['bills']),
+      );
+}
+
+class TopProduct {
+  final String name;
+  final double qty;
+  final double amount;
+  final String unitLabel;
+  const TopProduct({
+    required this.name,
+    this.qty = 0,
+    this.amount = 0,
+    this.unitLabel = '',
+  });
+  factory TopProduct.fromJson(Map<String, dynamic> j) => TopProduct(
+        name: (j['name'] ?? '') as String,
+        qty: _asDouble(j['qty']),
+        amount: _asDouble(j['amount']),
+        unitLabel: (j['unit_label'] as String?) ?? '',
+      );
+}
+
+class LowStockItem {
+  final int id;
+  final String name;
+  final double stock;
+  final String unitWord;
+  final String branchName;
+  const LowStockItem({
+    required this.id,
+    required this.name,
+    this.stock = 0,
+    this.unitWord = '',
+    this.branchName = '',
+  });
+  factory LowStockItem.fromJson(Map<String, dynamic> j) => LowStockItem(
+        id: _asInt(j['id']),
+        name: (j['name'] ?? '') as String,
+        stock: _asDouble(j['stock']),
+        unitWord: (j['unit_word'] as String?) ?? '',
+        branchName: (j['branch_name'] as String?) ?? '',
+      );
+}
+
+class ExpiryAlert {
+  final int id;
+  final String name;
+  final String expiryDate;
+  final int daysLeft;
+  final double stock;
+  const ExpiryAlert({
+    required this.id,
+    required this.name,
+    this.expiryDate = '',
+    this.daysLeft = 0,
+    this.stock = 0,
+  });
+  factory ExpiryAlert.fromJson(Map<String, dynamic> j) => ExpiryAlert(
+        id: _asInt(j['id']),
+        name: (j['name'] ?? '') as String,
+        expiryDate: (j['expiry_date'] ?? '') as String,
+        daysLeft: _asInt(j['days_left']),
+        stock: _asDouble(j['stock']),
+      );
+}
+
+/// A recent bill summary. It carries no items, so no receipt
+/// can be rebuilt from it — show the facts only.
+class RecentBill {
+  final int id;
+  final int receiptNo;
+  final int branchId;
+  final String branchName;
+  final double total;
+  final double itemCount;
+  final String createdAt;
+  const RecentBill({
+    required this.id,
+    this.receiptNo = 0,
+    this.branchId = 1,
+    this.branchName = 'Main',
+    this.total = 0,
+    this.itemCount = 0,
+    this.createdAt = '',
+  });
+  factory RecentBill.fromJson(Map<String, dynamic> j) => RecentBill(
+        id: _asInt(j['id']),
+        receiptNo: _asInt(j['receipt_no']),
+        branchId: _asInt(j['branch_id'] ?? 1),
+        branchName: (j['branch_name'] as String?) ??
+            branchNameFor(_asInt(j['branch_id'] ?? 1)),
+        total: _asDouble(j['total']),
+        itemCount: _asDouble(j['item_count']),
+        createdAt: (j['created_at'] ?? '') as String,
+      );
+}
+
+class DashboardData {
+  /// 0 = all branches combined.
+  final int branchId;
+  final String branchName;
+  final DashboardToday today;
+  final List<DaySales> last7Days;
+  final List<TopProduct> topProducts;
+  final List<LowStockItem> lowStock;
+  final List<ExpiryAlert> expiryAlerts;
+  final List<RecentBill> recentBills;
+  const DashboardData({
+    this.branchId = 0,
+    this.branchName = '',
+    this.today = const DashboardToday(),
+    this.last7Days = const [],
+    this.topProducts = const [],
+    this.lowStock = const [],
+    this.expiryAlerts = const [],
+    this.recentBills = const [],
+  });
+
+  static List<T> _list<T>(Object? v, T Function(Map<String, dynamic>) f) =>
+      ((v as List?) ?? [])
+          .map((e) => f(Map<String, dynamic>.from(e as Map)))
+          .toList();
+
+  factory DashboardData.fromJson(Map<String, dynamic> j) => DashboardData(
+        branchId: _asInt(j['branch_id']),
+        branchName: (j['branch_name'] as String?) ?? '',
+        today: j['today'] is Map
+            ? DashboardToday.fromJson(
+                Map<String, dynamic>.from(j['today'] as Map))
+            : const DashboardToday(),
+        last7Days: _list(j['last_7_days'], DaySales.fromJson),
+        topProducts: _list(j['top_products'], TopProduct.fromJson),
+        lowStock: _list(j['low_stock'], LowStockItem.fromJson),
+        expiryAlerts: _list(j['expiry_alerts'], ExpiryAlert.fromJson),
+        recentBills: _list(j['recent_bills'], RecentBill.fromJson),
       );
 }

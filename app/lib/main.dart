@@ -17,7 +17,11 @@ import 'receipt.dart';
 
 void main() => runApp(const PosApp());
 
-const _green = Color(0xFF1B7A43);
+/// Shop green (mockup) + orange accent on a pale green-white ground.
+const _green = Color(0xFF006032);
+const _greenDark = Color(0xFF004A27);
+const _orange = Color(0xFFF97316);
+const _bg = Color(0xFFF2F7F3);
 
 String aed(double v) => 'AED ${v.toStringAsFixed(2)}';
 
@@ -37,11 +41,88 @@ class PosApp extends StatelessWidget {
       theme: ThemeData(
         colorScheme: ColorScheme.fromSeed(seedColor: _green),
         useMaterial3: true,
-        inputDecorationTheme: const InputDecorationTheme(
-          border: OutlineInputBorder(),
+        scaffoldBackgroundColor: _bg,
+        appBarTheme: const AppBarTheme(
+          backgroundColor: _green,
+          foregroundColor: Colors.white,
+          titleTextStyle: TextStyle(
+              fontSize: 20, fontWeight: FontWeight.bold, color: Colors.white),
+        ),
+        inputDecorationTheme: InputDecorationTheme(
+          border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
+          filled: true,
+          fillColor: Colors.white,
+        ),
+        filledButtonTheme: FilledButtonThemeData(
+          style: FilledButton.styleFrom(
+            backgroundColor: _green,
+            foregroundColor: Colors.white,
+            shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(12)),
+          ),
+        ),
+        cardTheme: CardThemeData(
+          color: Colors.white,
+          elevation: 1,
+          shape:
+              RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+        ),
+        navigationBarTheme: NavigationBarThemeData(
+          backgroundColor: Colors.white,
+          indicatorColor: _green.withValues(alpha: 0.16),
+          labelTextStyle: WidgetStateProperty.resolveWith(
+            (states) => TextStyle(
+              fontWeight: states.contains(WidgetState.selected)
+                  ? FontWeight.bold
+                  : FontWeight.normal,
+              color: states.contains(WidgetState.selected)
+                  ? _greenDark
+                  : Colors.black87,
+            ),
+          ),
         ),
       ),
       home: const RootPage(),
+    );
+  }
+}
+
+/// Branch switcher chips: Main / Branch 1 / Foodstuff.
+class BranchSwitcher extends StatelessWidget {
+  final int branchId;
+  final ValueChanged<int> onChanged;
+  const BranchSwitcher(
+      {super.key, required this.branchId, required this.onChanged});
+
+  @override
+  Widget build(BuildContext context) {
+    return SingleChildScrollView(
+      scrollDirection: Axis.horizontal,
+      child: Row(
+        children: [
+          const Icon(Icons.storefront, color: _green, size: 22),
+          const SizedBox(width: 6),
+          const Text('Branch:',
+              style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
+          const SizedBox(width: 8),
+          for (final b in kBranches) ...[
+            ChoiceChip(
+              label: Text(b.name,
+                  style: TextStyle(
+                      fontSize: 16,
+                      fontWeight: FontWeight.bold,
+                      color: branchId == b.id ? Colors.white : _greenDark)),
+              selected: branchId == b.id,
+              selectedColor: _green,
+              backgroundColor: Colors.white,
+              side: const BorderSide(color: _green),
+              showCheckmark: false,
+              onSelected: (_) => onChanged(b.id),
+            ),
+            const SizedBox(width: 8),
+          ],
+        ],
+      ),
     );
   }
 }
@@ -56,7 +137,12 @@ class _RootPageState extends State<RootPage> {
   final Api _api = Api();
   String? _token;
   bool _booting = true;
-  int _tab = 0;
+
+  /// 0 Dashboard, 1 বিল, 2 Product, 3 মেয়াদ, 4 বিক্রি.
+  /// Opens on the bill screen, like a POS should.
+  int _tab = 1;
+  int _branchId = 1;
+  int _dashboardReload = 0;
   List<Product> _products = [];
   List<Sale> _sales = [];
   final Map<int, double> _cart = {};
@@ -64,6 +150,8 @@ class _RootPageState extends State<RootPage> {
   bool _loadingSales = false;
   String? _offlineMessage;
   String? _salesMessage;
+
+  String get _branchName => branchNameFor(_branchId);
 
   @override
   void initState() {
@@ -78,7 +166,10 @@ class _RootPageState extends State<RootPage> {
     final prefs = await SharedPreferences.getInstance();
     _token = prefs.getString('pos_token');
     _api.token = _token;
-    final cached = prefs.getString('pos_products_cache');
+    final savedBranch = prefs.getInt('pos_branch_id') ?? 1;
+    _branchId = kBranches.any((b) => b.id == savedBranch) ? savedBranch : 1;
+    final cached = prefs.getString('pos_products_cache_$_branchId') ??
+        (_branchId == 1 ? prefs.getString('pos_products_cache') : null);
     if (cached != null) {
       try {
         _products = (jsonDecode(cached) as List)
@@ -113,48 +204,109 @@ class _RootPageState extends State<RootPage> {
       _token = null;
       _api.token = null;
       _cart.clear();
-      _tab = 0;
+      _tab = 1;
     });
     if (expired) showMsg(context, 'Login-এর মেয়াদ শেষ, আবার PIN দিন।');
   }
 
+  /// Switch branch: cart is cleared (confirmed first when the
+  /// bill has items), choice is remembered, everything reloads.
+  Future<void> _switchBranch(int branchId) async {
+    if (branchId == _branchId) return;
+    if (_cart.isNotEmpty) {
+      final ok = await showDialog<bool>(
+        context: context,
+        builder: (context) => AlertDialog(
+          title: const Text('Branch বদলাবেন?'),
+          content: Text(
+              'চলতি বিলে জিনিস আছে। ${branchNameFor(branchId)} branch-এ গেলে '
+              'বিল খালি হয়ে যাবে। দরকার হলে আগে HOLD করে রাখুন।'),
+          actions: [
+            TextButton(
+                onPressed: () => Navigator.pop(context, false),
+                child: const Text('না')),
+            FilledButton(
+                onPressed: () => Navigator.pop(context, true),
+                child: const Text('হ্যাঁ, বদলান')),
+          ],
+        ),
+      );
+      if (ok != true || !mounted) return;
+    }
+    await _applyBranch(branchId, clearCart: true);
+  }
+
+  Future<void> _applyBranch(int branchId, {required bool clearCart}) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setInt('pos_branch_id', branchId);
+    if (!mounted) return;
+    setState(() {
+      _branchId = branchId;
+      if (clearCart) _cart.clear();
+      _dashboardReload++;
+    });
+    await _loadProducts();
+    _loadSales();
+  }
+
+  /// Restore a held bill: switch to its branch (no confirm —
+  /// the bill screen already asked) and put its cart back.
+  Future<void> _restoreHeld(int branchId, Map<int, double> cart) async {
+    setState(() {
+      _cart
+        ..clear()
+        ..addAll(cart);
+    });
+    if (branchId != _branchId) {
+      await _applyBranch(branchId, clearCart: false);
+    }
+  }
+
   Future<void> _loadProducts() async {
+    final branchId = _branchId;
     setState(() => _loadingProducts = true);
     try {
-      final products = await _api.fetchProducts();
+      final products = await _api.fetchProducts(branchId);
       final prefs = await SharedPreferences.getInstance();
-      await prefs.setString('pos_products_cache',
+      await prefs.setString('pos_products_cache_$branchId',
           jsonEncode(products.map((p) => p.toJson()).toList()));
-      if (!mounted) return;
+      if (!mounted || branchId != _branchId) return;
       setState(() {
         _products = products;
         _offlineMessage = null;
       });
       ExpiryNotifications.reschedule(products);
     } on ApiException catch (e) {
-      if (!mounted) return;
+      if (!mounted || branchId != _branchId) return;
       setState(() => _offlineMessage = _products.isEmpty
           ? e.message
           : 'ইন্টারনেট নেই — শেষ save করা তালিকা দেখানো হচ্ছে। '
               'নতুন বিল করতে ইন্টারনেট লাগবে।');
     } finally {
-      if (mounted) setState(() => _loadingProducts = false);
+      if (mounted && branchId == _branchId) {
+        setState(() => _loadingProducts = false);
+      }
     }
   }
 
   Future<void> _loadSales() async {
+    final branchId = _branchId;
     setState(() => _loadingSales = true);
     try {
-      final sales = await _api.fetchSales();
-      if (!mounted) return;
+      final sales = await _api.fetchSales(branchId);
+      if (!mounted || branchId != _branchId) return;
       setState(() {
         _sales = sales;
         _salesMessage = null;
       });
     } on ApiException catch (e) {
-      if (mounted) setState(() => _salesMessage = e.message);
+      if (mounted && branchId == _branchId) {
+        setState(() => _salesMessage = e.message);
+      }
     } finally {
-      if (mounted) setState(() => _loadingSales = false);
+      if (mounted && branchId == _branchId) {
+        setState(() => _loadingSales = false);
+      }
     }
   }
 
@@ -174,6 +326,24 @@ class _RootPageState extends State<RootPage> {
   int get _expiryBadge =>
       _products.where((p) => (p.daysToExpiry ?? 9999) <= 30).length;
 
+  void _openSettings() {
+    Navigator.of(context).push(
+      MaterialPageRoute(
+        builder: (_) => SettingsPage(
+          api: _api,
+          branchId: _branchId,
+          onLogout: () => _logout(),
+        ),
+      ),
+    );
+  }
+
+  void _selectTab(int i) {
+    setState(() => _tab = i);
+    if (i == 0) setState(() => _dashboardReload++);
+    if (i == 4) _loadSales();
+  }
+
   @override
   Widget build(BuildContext context) {
     if (_booting) {
@@ -183,8 +353,14 @@ class _RootPageState extends State<RootPage> {
       return LoginPage(api: _api, onLoggedIn: _onLoggedIn);
     }
     final pages = [
+      DashboardPage(
+        key: ValueKey('dashboard-$_branchId-$_dashboardReload'),
+        api: _api,
+        currentBranchId: _branchId,
+      ),
       BillPage(
         api: _api,
+        branchId: _branchId,
         products: _products,
         cart: _cart,
         qtyOf: qtyOf,
@@ -193,14 +369,20 @@ class _RootPageState extends State<RootPage> {
         offlineMessage: _offlineMessage,
         onRefresh: _loadProducts,
         onProductSaved: _loadProducts,
+        onClearCart: () => setState(_cart.clear),
+        onRestoreHeld: _restoreHeld,
         onSaleDone: () {
-          setState(_cart.clear);
+          setState(() {
+            _cart.clear();
+            _dashboardReload++;
+          });
           _loadProducts();
           _loadSales();
         },
       ),
       ProductsPage(
         api: _api,
+        branchId: _branchId,
         products: _products,
         qtyOf: qtyOf,
         setQty: setQty,
@@ -209,42 +391,58 @@ class _RootPageState extends State<RootPage> {
         onRefresh: _loadProducts,
       ),
       ExpiryPage(
+        branchId: _branchId,
         products: _products,
         qtyOf: qtyOf,
         setQty: setQty,
         onRefresh: _loadProducts,
       ),
       SalesPage(
+        branchId: _branchId,
         sales: _sales,
         loading: _loadingSales,
         message: _salesMessage,
         onRefresh: _loadSales,
       ),
     ];
+    final wide = MediaQuery.sizeOf(context).width >= 900;
+    if (wide) return _wideScaffold(pages);
     return Scaffold(
       appBar: AppBar(
-        title: const Text('Tariq Hussan POS'),
+        title: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Text('TARIQ HUSSAN GROCERY',
+                style: TextStyle(fontSize: 17, fontWeight: FontWeight.bold)),
+            Text('$_branchName • Sajja, Sharjah',
+                style: const TextStyle(fontSize: 13)),
+          ],
+        ),
         actions: [
           IconButton(
             icon: const Icon(Icons.settings, size: 28),
             tooltip: 'Settings',
-            onPressed: () => Navigator.of(context).push(
-              MaterialPageRoute(
-                builder: (_) =>
-                    SettingsPage(api: _api, onLogout: () => _logout()),
-              ),
-            ),
+            onPressed: _openSettings,
           ),
         ],
       ),
-      body: IndexedStack(index: _tab, children: pages),
+      body: Column(
+        children: [
+          Container(
+            color: Colors.white,
+            padding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
+            child: BranchSwitcher(
+                branchId: _branchId, onChanged: _switchBranch),
+          ),
+          Expanded(child: IndexedStack(index: _tab, children: pages)),
+        ],
+      ),
       bottomNavigationBar: NavigationBar(
         selectedIndex: _tab,
-        onDestinationSelected: (i) {
-          setState(() => _tab = i);
-          if (i == 3) _loadSales();
-        },
+        onDestinationSelected: _selectTab,
         destinations: [
+          const NavigationDestination(
+              icon: Icon(Icons.dashboard), label: 'Dashboard'),
           const NavigationDestination(
               icon: Icon(Icons.receipt_long), label: 'বিল'),
           const NavigationDestination(
@@ -259,6 +457,161 @@ class _RootPageState extends State<RootPage> {
           ),
           const NavigationDestination(
               icon: Icon(Icons.point_of_sale), label: 'বিক্রি'),
+        ],
+      ),
+    );
+  }
+
+  /// Big screen: green sidebar + top bar, like the mockup.
+  Widget _wideScaffold(List<Widget> pages) {
+    Widget item(int index, IconData icon, String label, {int badge = 0}) {
+      final selected = _tab == index;
+      return Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 3),
+        child: Material(
+          color: selected ? Colors.white : Colors.transparent,
+          borderRadius: BorderRadius.circular(12),
+          child: InkWell(
+            borderRadius: BorderRadius.circular(12),
+            onTap: () => _selectTab(index),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 13),
+              child: Row(
+                children: [
+                  Icon(icon,
+                      color: selected ? _greenDark : Colors.white, size: 26),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Text(label,
+                        style: TextStyle(
+                            fontSize: 17,
+                            fontWeight: FontWeight.bold,
+                            color: selected ? _greenDark : Colors.white)),
+                  ),
+                  if (badge > 0)
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 8, vertical: 2),
+                      decoration: BoxDecoration(
+                        color: _orange,
+                        borderRadius: BorderRadius.circular(999),
+                      ),
+                      child: Text('$badge',
+                          style: const TextStyle(
+                              color: Colors.white,
+                              fontWeight: FontWeight.bold)),
+                    ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+
+    return Scaffold(
+      body: Row(
+        children: [
+          Container(
+            width: 216,
+            color: _greenDark,
+            child: SafeArea(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  const Padding(
+                    padding: EdgeInsets.fromLTRB(16, 20, 16, 4),
+                    child: Icon(Icons.shopping_cart_checkout,
+                        color: Colors.white, size: 52),
+                  ),
+                  const Text('TARIQ HUSSAN',
+                      textAlign: TextAlign.center,
+                      style: TextStyle(
+                          color: Colors.white,
+                          fontSize: 19,
+                          fontWeight: FontWeight.bold,
+                          letterSpacing: 1)),
+                  const Text('GROCERY / FOODSTUFF',
+                      textAlign: TextAlign.center,
+                      style: TextStyle(color: _orange, fontSize: 12)),
+                  const SizedBox(height: 22),
+                  item(0, Icons.dashboard, 'Dashboard'),
+                  item(1, Icons.receipt_long, 'বিল'),
+                  item(2, Icons.inventory_2, 'Product'),
+                  item(3, Icons.event_busy, 'মেয়াদ', badge: _expiryBadge),
+                  item(4, Icons.point_of_sale, 'বিক্রি'),
+                  Padding(
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 10, vertical: 3),
+                    child: Material(
+                      color: Colors.transparent,
+                      borderRadius: BorderRadius.circular(12),
+                      child: InkWell(
+                        borderRadius: BorderRadius.circular(12),
+                        onTap: _openSettings,
+                        child: const Padding(
+                          padding: EdgeInsets.symmetric(
+                              horizontal: 14, vertical: 13),
+                          child: Row(
+                            children: [
+                              Icon(Icons.settings,
+                                  color: Colors.white, size: 26),
+                              SizedBox(width: 12),
+                              Text('Settings',
+                                  style: TextStyle(
+                                      fontSize: 17,
+                                      fontWeight: FontWeight.bold,
+                                      color: Colors.white)),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                  const Spacer(),
+                  Padding(
+                    padding: const EdgeInsets.all(16),
+                    child: Text('Branch: $_branchName\nSajja, Sharjah\nPOS v2.0.0',
+                        style: const TextStyle(
+                            color: Colors.white70, fontSize: 13)),
+                  ),
+                ],
+              ),
+            ),
+          ),
+          Expanded(
+            child: Column(
+              children: [
+                Container(
+                  color: Colors.white,
+                  padding: const EdgeInsets.fromLTRB(18, 12, 18, 12),
+                  child: Row(
+                    children: [
+                      Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          const Text('TARIQ HUSSAN GROCERY',
+                              style: TextStyle(
+                                  fontSize: 21,
+                                  fontWeight: FontWeight.bold,
+                                  color: _greenDark)),
+                          Text('$_branchName • Sajja, Sharjah',
+                              style: TextStyle(
+                                  fontSize: 14, color: Colors.grey.shade700)),
+                        ],
+                      ),
+                      const SizedBox(width: 24),
+                      Expanded(
+                        child: BranchSwitcher(
+                            branchId: _branchId, onChanged: _switchBranch),
+                      ),
+                    ],
+                  ),
+                ),
+                Expanded(child: IndexedStack(index: _tab, children: pages)),
+              ],
+            ),
+          ),
         ],
       ),
     );
@@ -308,7 +661,8 @@ class _LoginPageState extends State<LoginPage> {
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
-                const Icon(Icons.storefront, size: 72, color: _green),
+                const CircleAvatar(radius: 44, backgroundColor: _green,
+                    child: Icon(Icons.storefront, size: 48, color: Colors.white)),
                 const SizedBox(height: 12),
                 const Text('Tariq Hussan Grocery',
                     style:
@@ -355,12 +709,16 @@ class QtyStepper extends StatelessWidget {
   final double qty;
   final ValueChanged<double> onChanged;
   final bool big;
+
+  /// Smaller buttons for the bill panel lines.
+  final bool compact;
   const QtyStepper(
       {super.key,
       required this.product,
       required this.qty,
       required this.onChanged,
-      this.big = false});
+      this.big = false,
+      this.compact = false});
 
   Future<void> _editKg(BuildContext context) async {
     final grams = TextEditingController(
@@ -395,7 +753,7 @@ class QtyStepper extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final size = big ? 52.0 : 44.0;
+    final size = big ? 52.0 : (compact ? 38.0 : 44.0);
     final step = product.qtyStep;
     return Row(
       mainAxisSize: MainAxisSize.min,
@@ -417,7 +775,7 @@ class QtyStepper extends StatelessWidget {
           ),
         ),
         SizedBox(
-          width: 58,
+          width: compact ? 46 : 58,
           child: InkWell(
             onTap: product.isKg ? () => _editKg(context) : null,
             child: Text(
@@ -482,11 +840,13 @@ String expiryText(Product p) {
 
 class ProductDetailsPage extends StatefulWidget {
   final Product product;
+  final int branchId;
   final double Function(int id) qtyOf;
   final void Function(Product p, double qty) setQty;
   const ProductDetailsPage(
       {super.key,
       required this.product,
+      this.branchId = 1,
       required this.qtyOf,
       required this.setQty});
   @override
@@ -534,7 +894,8 @@ class _ProductDetailsPageState extends State<ProductDetailsPage> {
               : aed(p.purchasePrice)),
           row('বিক্রি মূল্য', p.priceLabel(aed)),
           row('লাভ', p.isKg ? '${aed(p.profit)} / কেজি' : aed(p.profit)),
-          row('Stock', '${fmtQty(p.stock)} ${p.unitWord}'),
+          row('Stock (${branchNameFor(widget.branchId)})',
+              '${fmtQty(p.stock)} ${p.unitWord}'),
           row('Expiry', expiryText(p)),
           if (p.description != null && p.description!.isNotEmpty)
             row('বিবরণ', p.description!),
@@ -609,8 +970,73 @@ Future<String?> scanBarcode(BuildContext context) {
   );
 }
 
+/// A bill put on HOLD: cart + discount + cash + branch,
+/// kept on the phone until it is brought back or deleted.
+class HeldBill {
+  final String id;
+  final int branchId;
+  final Map<int, double> cart;
+  final String discountType;
+  final String discountText;
+  final String cashText;
+  final String createdAt;
+  const HeldBill({
+    required this.id,
+    required this.branchId,
+    required this.cart,
+    this.discountType = 'none',
+    this.discountText = '',
+    this.cashText = '',
+    this.createdAt = '',
+  });
+
+  String get branchName => branchNameFor(branchId);
+  double get itemQty => cart.values.fold(0.0, (a, b) => a + b);
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'branch_id': branchId,
+        'cart': cart.map((k, v) => MapEntry('$k', v)),
+        'discount_type': discountType,
+        'discount_text': discountText,
+        'cash_text': cashText,
+        'created_at': createdAt,
+      };
+
+  factory HeldBill.fromJson(Map<String, dynamic> j) => HeldBill(
+        id: (j['id'] ?? '') as String,
+        branchId: (j['branch_id'] as num? ?? 1).toInt(),
+        cart: ((j['cart'] as Map?) ?? {}).map((k, v) =>
+            MapEntry(int.tryParse('$k') ?? 0, (v as num).toDouble())),
+        discountType: (j['discount_type'] as String?) ?? 'none',
+        discountText: (j['discount_text'] as String?) ?? '',
+        cashText: (j['cash_text'] as String?) ?? '',
+        createdAt: (j['created_at'] as String?) ?? '',
+      );
+
+  static Future<List<HeldBill>> loadAll() async {
+    final prefs = await SharedPreferences.getInstance();
+    final raw = prefs.getString('pos_held_bills');
+    if (raw == null) return [];
+    try {
+      return (jsonDecode(raw) as List)
+          .map((e) => HeldBill.fromJson(Map<String, dynamic>.from(e as Map)))
+          .toList();
+    } catch (_) {
+      return [];
+    }
+  }
+
+  static Future<void> saveAll(List<HeldBill> bills) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(
+        'pos_held_bills', jsonEncode(bills.map((b) => b.toJson()).toList()));
+  }
+}
+
 class BillPage extends StatefulWidget {
   final Api api;
+  final int branchId;
   final List<Product> products;
   final Map<int, double> cart;
   final double Function(int id) qtyOf;
@@ -619,10 +1045,14 @@ class BillPage extends StatefulWidget {
   final String? offlineMessage;
   final Future<void> Function() onRefresh;
   final Future<void> Function() onProductSaved;
+  final VoidCallback onClearCart;
+  final Future<void> Function(int branchId, Map<int, double> cart)
+      onRestoreHeld;
   final VoidCallback onSaleDone;
   const BillPage({
     super.key,
     required this.api,
+    required this.branchId,
     required this.products,
     required this.cart,
     required this.qtyOf,
@@ -631,6 +1061,8 @@ class BillPage extends StatefulWidget {
     required this.offlineMessage,
     required this.onRefresh,
     required this.onProductSaved,
+    required this.onClearCart,
+    required this.onRestoreHeld,
     required this.onSaleDone,
   });
   @override
@@ -642,10 +1074,44 @@ class _BillPageState extends State<BillPage> {
   final _discount = TextEditingController();
   final _cash = TextEditingController();
   bool _checkingOut = false;
+  String _query = '';
+  final _search = TextEditingController();
+  String? _category;
+  List<HeldBill> _held = [];
 
-  List<Product> get _cartProducts => widget.products
-      .where((p) => widget.qtyOf(p.id) > 0)
-      .toList();
+  /// Set while restoring a held bill from another branch, so
+  /// the branch-change reset below does not wipe the restored
+  /// discount/cash.
+  bool _restoring = false;
+
+  @override
+  void initState() {
+    super.initState();
+    HeldBill.loadAll().then((bills) {
+      if (mounted) setState(() => _held = bills);
+    });
+  }
+
+  @override
+  void didUpdateWidget(BillPage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.branchId != widget.branchId) {
+      if (_restoring) {
+        _restoring = false;
+      } else {
+        // New branch, new bill: discount/cash/search reset too.
+        _discount.clear();
+        _cash.clear();
+        _discountType = 'none';
+        _query = '';
+        _search.clear();
+        _category = null;
+      }
+    }
+  }
+
+  List<Product> get _cartProducts =>
+      widget.products.where((p) => widget.qtyOf(p.id) > 0).toList();
 
   double get _subtotal => _cartProducts.fold(
       0.0, (sum, p) => sum + p.amountFor(widget.qtyOf(p.id)));
@@ -660,8 +1126,41 @@ class _BillPageState extends State<BillPage> {
   }
 
   double get _total => _subtotal - _discountAmount;
+
+  /// Prices already include 5% VAT.
+  double get _vatAmount => _total - _total / 1.05;
   double get _cashValue => double.tryParse(_cash.text.trim()) ?? 0;
   double get _change => _cashValue - _total;
+
+  List<String> get _categories {
+    final set = <String>{};
+    for (final p in widget.products) {
+      final c = p.category?.trim();
+      if (c != null && c.isNotEmpty) set.add(c);
+    }
+    return set.toList()..sort();
+  }
+
+  List<Product> get _visible {
+    final q = _query.trim().toLowerCase();
+    return widget.products.where((p) {
+      if (_category != null && p.category?.trim() != _category) return false;
+      if (q.isEmpty) return true;
+      return p.name.toLowerCase().contains(q) ||
+          (p.barcode ?? '').contains(q) ||
+          (p.category ?? '').toLowerCase().contains(q);
+    }).toList();
+  }
+
+  double _heldTotal(HeldBill bill) {
+    var sum = 0.0;
+    for (final entry in bill.cart.entries) {
+      for (final p in widget.products) {
+        if (p.id == entry.key) sum += p.amountFor(entry.value);
+      }
+    }
+    return sum;
+  }
 
   Future<void> _scan() async {
     final code = await scanBarcode(context);
@@ -678,6 +1177,7 @@ class _BillPageState extends State<BillPage> {
         MaterialPageRoute(
           builder: (_) => ProductFormPage(
             api: widget.api,
+            branchId: widget.branchId,
             products: widget.products,
             initialBarcode: code,
           ),
@@ -685,6 +1185,158 @@ class _BillPageState extends State<BillPage> {
       );
       if (saved == true) await widget.onProductSaved();
     }
+  }
+
+  void _clearBill() {
+    widget.onClearCart();
+    setState(() {
+      _discount.clear();
+      _cash.clear();
+      _discountType = 'none';
+    });
+  }
+
+  Future<void> _holdBill() async {
+    if (widget.cart.isEmpty) {
+      showMsg(context, 'বিলে কিছু নেই — HOLD করার মতো বিল নেই।');
+      return;
+    }
+    final now = DateTime.now();
+    String two(int n) => n.toString().padLeft(2, '0');
+    final bill = HeldBill(
+      id: '${now.millisecondsSinceEpoch}',
+      branchId: widget.branchId,
+      cart: Map<int, double>.from(widget.cart),
+      discountType: _discountType,
+      discountText: _discount.text.trim(),
+      cashText: _cash.text.trim(),
+      createdAt:
+          '${two(now.day)}/${two(now.month)} ${two(now.hour)}:${two(now.minute)}',
+    );
+    final bills = [bill, ..._held];
+    await HeldBill.saveAll(bills);
+    if (!mounted) return;
+    setState(() => _held = bills);
+    _clearBill();
+    showMsg(context,
+        'বিল HOLD হয়েছে (${bill.branchName})। Held বাটন থেকে ফিরিয়ে আনতে পারবেন।');
+  }
+
+  Future<void> _restoreBill(HeldBill bill) async {
+    if (widget.cart.isNotEmpty) {
+      final ok = await showDialog<bool>(
+        context: context,
+        builder: (context) => AlertDialog(
+          title: const Text('চলতি বিল বদলে যাবে'),
+          content: const Text(
+              'চলতি বিলে জিনিস আছে। Held বিল আনলে চলতি বিল সরে যাবে। '
+              'দরকার হলে আগে চলতি বিল HOLD করুন।'),
+          actions: [
+            TextButton(
+                onPressed: () => Navigator.pop(context, false),
+                child: const Text('না')),
+            FilledButton(
+                onPressed: () => Navigator.pop(context, true),
+                child: const Text('হ্যাঁ, আনুন')),
+          ],
+        ),
+      );
+      if (ok != true || !mounted) return;
+    }
+    final bills = _held.where((b) => b.id != bill.id).toList();
+    await HeldBill.saveAll(bills);
+    if (!mounted) return;
+    setState(() {
+      _held = bills;
+      _discountType = bill.discountType;
+      _discount.text = bill.discountText;
+      _cash.text = bill.cashText;
+    });
+    _restoring = bill.branchId != widget.branchId;
+    await widget.onRestoreHeld(bill.branchId, bill.cart);
+    if (mounted) {
+      showMsg(context, 'Held বিল ফিরে এসেছে (${bill.branchName})।');
+    }
+  }
+
+  Future<void> _deleteHeld(HeldBill bill) async {
+    final bills = _held.where((b) => b.id != bill.id).toList();
+    await HeldBill.saveAll(bills);
+    if (mounted) setState(() => _held = bills);
+  }
+
+  void _showHeld() {
+    showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      builder: (sheetContext) => StatefulBuilder(
+        builder: (sheetContext, setSheetState) => SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.all(16),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Text('Held বিল (${_held.length})',
+                    style: const TextStyle(
+                        fontSize: 20, fontWeight: FontWeight.bold)),
+                const SizedBox(height: 8),
+                if (_held.isEmpty)
+                  const Padding(
+                    padding: EdgeInsets.symmetric(vertical: 24),
+                    child: Text('কোনো held বিল নেই।',
+                        textAlign: TextAlign.center,
+                        style: TextStyle(fontSize: 16)),
+                  ),
+                ConstrainedBox(
+                  constraints: BoxConstraints(
+                      maxHeight: MediaQuery.sizeOf(sheetContext).height * 0.55),
+                  child: ListView(
+                    shrinkWrap: true,
+                    children: _held
+                        .map((bill) => Card(
+                              child: ListTile(
+                                leading: const Icon(Icons.pause_circle,
+                                    color: _orange, size: 32),
+                                title: Text(
+                                    '${bill.branchName} • ${aed(_heldTotal(bill))}',
+                                    style: const TextStyle(
+                                        fontWeight: FontWeight.bold)),
+                                subtitle: Text(
+                                    '${bill.cart.length} ধরনের পণ্য • '
+                                    'মোট ${fmtQty(bill.itemQty)} • ${bill.createdAt}'),
+                                trailing: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    FilledButton(
+                                      onPressed: () {
+                                        Navigator.pop(sheetContext);
+                                        _restoreBill(bill);
+                                      },
+                                      child: const Text('ফিরিয়ে আনুন'),
+                                    ),
+                                    IconButton(
+                                      icon: const Icon(Icons.delete_outline,
+                                          color: Colors.red),
+                                      tooltip: 'মুছুন',
+                                      onPressed: () async {
+                                        await _deleteHeld(bill);
+                                        setSheetState(() {});
+                                      },
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ))
+                        .toList(),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
   }
 
   Future<void> _checkout() async {
@@ -699,6 +1351,7 @@ class _BillPageState extends State<BillPage> {
     setState(() => _checkingOut = true);
     try {
       final sale = await widget.api.createSale(
+        branchId: widget.branchId,
         items: _cartProducts
             .map((p) => {'product_id': p.id, 'qty': widget.qtyOf(p.id)})
             .toList(),
@@ -713,6 +1366,7 @@ class _BillPageState extends State<BillPage> {
       _cash.clear();
       setState(() => _discountType = 'none');
       widget.onSaleDone();
+      // Auto-print on this branch's printer.
       final printMsg = await PrinterService.autoPrintSale(sale);
       if (!mounted) return;
       if (printMsg != null) showMsg(context, printMsg);
@@ -728,7 +1382,8 @@ class _BillPageState extends State<BillPage> {
 
   @override
   Widget build(BuildContext context) {
-    return Column(
+    final wide = MediaQuery.sizeOf(context).width >= 900;
+    final gridSide = Column(
       children: [
         if (widget.offlineMessage != null)
           MaterialBanner(
@@ -741,208 +1396,1057 @@ class _BillPageState extends State<BillPage> {
           ),
         Padding(
           padding: const EdgeInsets.fromLTRB(12, 12, 12, 4),
-          child: SizedBox(
-            width: double.infinity,
-            height: 54,
-            child: FilledButton.icon(
-              onPressed: _scan,
-              icon: const Icon(Icons.barcode_reader, size: 28),
-              label: const Text('Barcode scan করুন',
-                  style: TextStyle(fontSize: 19)),
-            ),
-          ),
-        ),
-        Expanded(
-          child: widget.loading && widget.products.isEmpty
-              ? const Center(child: CircularProgressIndicator())
-              : widget.products.isEmpty
-                  ? const Center(
-                      child: Text(
-                          'কোনো product নেই। Product ট্যাব থেকে যোগ করুন।',
-                          style: TextStyle(fontSize: 17)))
-                  : RefreshIndicator(
-                      onRefresh: widget.onRefresh,
-                      child: GridView.builder(
-                        padding: const EdgeInsets.all(12),
-                        gridDelegate:
-                            const SliverGridDelegateWithFixedCrossAxisCount(
-                          crossAxisCount: 2,
-                          crossAxisSpacing: 12,
-                          mainAxisSpacing: 12,
-                          childAspectRatio: 0.72,
-                        ),
-                        itemCount: widget.products.length,
-                        itemBuilder: (context, i) {
-                          final p = widget.products[i];
-                          return Card(
-                            clipBehavior: Clip.antiAlias,
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.stretch,
-                              children: [
-                                Expanded(
-                                  child: InkWell(
-                                    onTap: () => Navigator.of(context).push(
-                                      MaterialPageRoute(
-                                        builder: (_) => ProductDetailsPage(
-                                          product: p,
-                                          qtyOf: widget.qtyOf,
-                                          setQty: widget.setQty,
-                                        ),
-                                      ),
-                                    ),
-                                    child: ProductImage(product: p),
-                                  ),
-                                ),
-                                Padding(
-                                  padding: const EdgeInsets.all(8),
-                                  child: Column(
-                                    crossAxisAlignment:
-                                        CrossAxisAlignment.start,
-                                    children: [
-                                      Text(p.name,
-                                          maxLines: 2,
-                                          overflow: TextOverflow.ellipsis,
-                                          style: const TextStyle(
-                                              fontWeight: FontWeight.bold,
-                                              fontSize: 16)),
-                                      Text(
-                                          '${p.priceLabel(aed)}  •  ${p.stockLabel}',
-                                          style: const TextStyle(fontSize: 14)),
-                                      const SizedBox(height: 6),
-                                      Center(
-                                        child: QtyStepper(
-                                          product: p,
-                                          qty: widget.qtyOf(p.id),
-                                          onChanged: (q) =>
-                                              widget.setQty(p, q),
-                                        ),
-                                      ),
-                                    ],
-                                  ),
-                                ),
-                              ],
-                            ),
-                          );
-                        },
-                      ),
-                    ),
-        ),
-        _cartPanel(context),
-      ],
-    );
-  }
-
-  Widget _cartPanel(BuildContext context) {
-    return Material(
-      elevation: 8,
-      child: SafeArea(
-        top: false,
-        child: Padding(
-          padding: const EdgeInsets.all(12),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
+          child: Row(
             children: [
-              if (_cartProducts.isNotEmpty)
-                ConstrainedBox(
-                  constraints: const BoxConstraints(maxHeight: 110),
-                  child: ListView(
-                    shrinkWrap: true,
-                    children: _cartProducts
-                        .map((p) => Row(
-                              children: [
-                                Expanded(
-                                    child: Text(
-                                        '${p.name} × ${fmtQty(widget.qtyOf(p.id))} ${p.unitWord}')),
-                                Text(aed(p.amountFor(widget.qtyOf(p.id)))),
-                              ],
-                            ))
-                        .toList(),
+              Expanded(
+                child: TextField(
+                  controller: _search,
+                  decoration: const InputDecoration(
+                    hintText: 'নাম / barcode দিয়ে খুঁজুন',
+                    prefixIcon: Icon(Icons.search),
+                    isDense: true,
                   ),
+                  onChanged: (v) => setState(() => _query = v),
                 ),
-              Row(
-                children: [
-                  const Text('Subtotal', style: TextStyle(fontSize: 16)),
-                  const Spacer(),
-                  Text(aed(_subtotal),
-                      style: const TextStyle(fontSize: 16)),
-                ],
               ),
-              const SizedBox(height: 8),
-              Row(
-                children: [
-                  SegmentedButton<String>(
-                    segments: const [
-                      ButtonSegment(value: 'none', label: Text('নেই')),
-                      ButtonSegment(value: 'percent', label: Text('%')),
-                      ButtonSegment(value: 'amount', label: Text('AED')),
-                    ],
-                    selected: {_discountType},
-                    onSelectionChanged: (s) =>
-                        setState(() => _discountType = s.first),
-                  ),
-                  const SizedBox(width: 10),
-                  Expanded(
-                    child: TextField(
-                      controller: _discount,
-                      enabled: _discountType != 'none',
-                      keyboardType:
-                          const TextInputType.numberWithOptions(decimal: true),
-                      decoration: const InputDecoration(
-                          labelText: 'Discount', isDense: true),
-                      onChanged: (_) => setState(() {}),
-                    ),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 8),
-              Row(
-                children: [
-                  Expanded(
-                    child: TextField(
-                      controller: _cash,
-                      keyboardType:
-                          const TextInputType.numberWithOptions(decimal: true),
-                      decoration: const InputDecoration(
-                          labelText: 'Cash পেয়েছেন (AED)', isDense: true),
-                      onChanged: (_) => setState(() {}),
-                    ),
-                  ),
-                  const SizedBox(width: 12),
-                  Column(
-                    crossAxisAlignment: CrossAxisAlignment.end,
-                    children: [
-                      Text('TOTAL ${aed(_total)}',
-                          style: const TextStyle(
-                              fontSize: 19, fontWeight: FontWeight.bold)),
-                      Text(
-                        _cashValue > 0
-                            ? (_change >= 0
-                                ? 'ফেরত ${aed(_change)}'
-                                : 'আরও ${aed(-_change)} লাগবে')
-                            : 'VAT সহ',
-                        style: TextStyle(
-                            color: _change < 0 && _cashValue > 0
-                                ? Colors.red
-                                : Colors.grey.shade700),
-                      ),
-                    ],
-                  ),
-                ],
-              ),
-              const SizedBox(height: 10),
+              const SizedBox(width: 10),
               SizedBox(
-                width: double.infinity,
-                height: 56,
+                height: 50,
                 child: FilledButton.icon(
-                  onPressed: _checkingOut ? null : _checkout,
-                  icon: const Icon(Icons.receipt_long, size: 26),
-                  label: Text(_checkingOut ? 'বিল হচ্ছে…' : 'বিল করুন',
-                      style: const TextStyle(fontSize: 20)),
+                  style: FilledButton.styleFrom(backgroundColor: _orange),
+                  onPressed: _scan,
+                  icon: const Icon(Icons.barcode_reader, size: 26),
+                  label: Text(wide ? 'Scan Barcode' : 'Scan',
+                      style: const TextStyle(
+                          fontSize: 17, fontWeight: FontWeight.bold)),
                 ),
               ),
             ],
           ),
         ),
+        SizedBox(
+          height: 52,
+          child: ListView(
+            scrollDirection: Axis.horizontal,
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+            children: [
+              ChoiceChip(
+                label: const Text('সব',
+                    style:
+                        TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
+                selected: _category == null,
+                selectedColor: _green,
+                labelStyle: TextStyle(
+                    color: _category == null ? Colors.white : _greenDark),
+                backgroundColor: Colors.white,
+                showCheckmark: false,
+                onSelected: (_) => setState(() => _category = null),
+              ),
+              for (final c in _categories) ...[
+                const SizedBox(width: 8),
+                ChoiceChip(
+                  label: Text(c,
+                      style: const TextStyle(
+                          fontSize: 16, fontWeight: FontWeight.bold)),
+                  selected: _category == c,
+                  selectedColor: _green,
+                  labelStyle: TextStyle(
+                      color: _category == c ? Colors.white : _greenDark),
+                  backgroundColor: Colors.white,
+                  showCheckmark: false,
+                  onSelected: (_) => setState(() => _category = c),
+                ),
+              ],
+            ],
+          ),
+        ),
+        Expanded(child: _productGrid()),
+      ],
+    );
+    if (wide) {
+      return Row(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Expanded(child: gridSide),
+          SizedBox(
+            width: 372,
+            child: SingleChildScrollView(
+              padding: const EdgeInsets.fromLTRB(4, 12, 12, 12),
+              child: _billPanel(),
+            ),
+          ),
+        ],
+      );
+    }
+    return Column(
+      children: [
+        Expanded(child: gridSide),
+        ConstrainedBox(
+          constraints: BoxConstraints(
+              maxHeight: MediaQuery.sizeOf(context).height * 0.48),
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.fromLTRB(8, 4, 8, 8),
+            child: _billPanel(),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _productGrid() {
+    if (widget.loading && widget.products.isEmpty) {
+      return const Center(child: CircularProgressIndicator());
+    }
+    if (widget.products.isEmpty) {
+      return const Center(
+          child: Text('কোনো product নেই। Product ট্যাব থেকে যোগ করুন।',
+              style: TextStyle(fontSize: 17)));
+    }
+    final list = _visible;
+    if (list.isEmpty) {
+      return const Center(
+          child: Text('কোনো product পাওয়া যায়নি।',
+              style: TextStyle(fontSize: 17)));
+    }
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final w = constraints.maxWidth;
+        final columns = w >= 950 ? 4 : (w >= 640 ? 3 : 2);
+        return RefreshIndicator(
+          onRefresh: widget.onRefresh,
+          child: GridView.builder(
+            padding: const EdgeInsets.all(12),
+            gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+              crossAxisCount: columns,
+              crossAxisSpacing: 12,
+              mainAxisSpacing: 12,
+              childAspectRatio: columns >= 3 ? 0.82 : 0.74,
+            ),
+            itemCount: list.length,
+            itemBuilder: (context, i) => _productCard(list[i]),
+          ),
+        );
+      },
+    );
+  }
+
+  Widget _productCard(Product p) {
+    final qty = widget.qtyOf(p.id);
+    final low = p.stock <= 5;
+    final badgeColor = p.stock <= 0
+        ? Colors.red.shade700
+        : (low ? _orange : _green);
+    final badgeText = p.stock <= 0
+        ? 'Stock নেই'
+        : (low
+            ? 'Low Stock ${fmtQty(p.stock)}'
+            : 'In Stock ${fmtQty(p.stock)}');
+    return Card(
+      clipBehavior: Clip.antiAlias,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(16),
+        side: qty > 0
+            ? const BorderSide(color: _green, width: 2.5)
+            : BorderSide.none,
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Expanded(
+            child: Stack(
+              children: [
+                Positioned.fill(
+                  child: InkWell(
+                    onTap: () => Navigator.of(context).push(
+                      MaterialPageRoute(
+                        builder: (_) => ProductDetailsPage(
+                          product: p,
+                          branchId: widget.branchId,
+                          qtyOf: widget.qtyOf,
+                          setQty: widget.setQty,
+                        ),
+                      ),
+                    ),
+                    child: ProductImage(product: p),
+                  ),
+                ),
+                Positioned(
+                  left: 8,
+                  top: 8,
+                  child: Container(
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                    decoration: BoxDecoration(
+                      color: badgeColor.withValues(alpha: 0.14),
+                      borderRadius: BorderRadius.circular(999),
+                    ),
+                    child: Text(badgeText,
+                        style: TextStyle(
+                            color: badgeColor,
+                            fontWeight: FontWeight.bold,
+                            fontSize: 13)),
+                  ),
+                ),
+              ],
+            ),
+          ),
+          Padding(
+            padding: const EdgeInsets.all(8),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(p.name,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                        fontWeight: FontWeight.bold, fontSize: 16)),
+                if (p.category != null && p.category!.trim().isNotEmpty)
+                  Text(p.category!.trim(),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                          fontSize: 13, color: Colors.grey.shade600)),
+                Text(p.priceLabel(aed),
+                    style: const TextStyle(
+                        fontSize: 16,
+                        fontWeight: FontWeight.bold,
+                        color: _greenDark)),
+                const SizedBox(height: 6),
+                Center(
+                  child: QtyStepper(
+                    product: p,
+                    qty: qty,
+                    onChanged: (q) => widget.setQty(p, q),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _totalRow(String label, String value, {bool bold = false}) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 2),
+      child: Row(
+        children: [
+          Text(label,
+              style: TextStyle(
+                  fontSize: 16,
+                  fontWeight: bold ? FontWeight.bold : FontWeight.normal)),
+          const Spacer(),
+          Text(value,
+              style: TextStyle(
+                  fontSize: 16,
+                  fontWeight: bold ? FontWeight.bold : FontWeight.normal)),
+        ],
+      ),
+    );
+  }
+
+  Widget _billPanel() {
+    final branchName = branchNameFor(widget.branchId);
+    return Card(
+      margin: EdgeInsets.zero,
+      child: Padding(
+        padding: const EdgeInsets.all(14),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Row(
+              children: [
+                const Text('Current Bill',
+                    style: TextStyle(
+                        fontSize: 21,
+                        fontWeight: FontWeight.bold,
+                        color: _greenDark)),
+                const SizedBox(width: 8),
+                Container(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                  decoration: BoxDecoration(
+                    color: _green.withValues(alpha: 0.12),
+                    borderRadius: BorderRadius.circular(999),
+                  ),
+                  child: Text(branchName,
+                      style: const TextStyle(
+                          color: _greenDark, fontWeight: FontWeight.bold)),
+                ),
+                const Spacer(),
+                Badge(
+                  isLabelVisible: _held.isNotEmpty,
+                  label: Text('${_held.length}'),
+                  child: OutlinedButton.icon(
+                    onPressed: _showHeld,
+                    icon: const Icon(Icons.pause_circle, color: _orange),
+                    label: const Text('Held'),
+                  ),
+                ),
+                IconButton(
+                  icon: const Icon(Icons.delete_outline),
+                  tooltip: 'বিল খালি করুন',
+                  onPressed: widget.cart.isEmpty ? null : _clearBill,
+                ),
+              ],
+            ),
+            const Divider(),
+            if (_cartProducts.isEmpty)
+              const Padding(
+                padding: EdgeInsets.symmetric(vertical: 14),
+                child: Text('বিলে এখনো কিছু নেই — product-এ + চাপুন।',
+                    textAlign: TextAlign.center,
+                    style: TextStyle(fontSize: 16)),
+              )
+            else
+              ConstrainedBox(
+                constraints: const BoxConstraints(maxHeight: 240),
+                child: ListView(
+                  shrinkWrap: true,
+                  children: _cartProducts.map((p) {
+                    final qty = widget.qtyOf(p.id);
+                    return Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 5),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          Row(
+                            children: [
+                              Expanded(
+                                child: Text(p.name,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: const TextStyle(
+                                        fontSize: 16,
+                                        fontWeight: FontWeight.bold)),
+                              ),
+                              Text(aed(p.amountFor(qty)),
+                                  style: const TextStyle(
+                                      fontSize: 16,
+                                      fontWeight: FontWeight.bold)),
+                              IconButton(
+                                icon: const Icon(Icons.close, size: 20),
+                                tooltip: 'বাদ দিন',
+                                visualDensity: VisualDensity.compact,
+                                onPressed: () => widget.setQty(p, 0),
+                              ),
+                            ],
+                          ),
+                          Row(
+                            children: [
+                              Text(p.priceLabel(aed),
+                                  style: TextStyle(
+                                      color: Colors.grey.shade700,
+                                      fontSize: 14)),
+                              const Spacer(),
+                              QtyStepper(
+                                compact: true,
+                                product: p,
+                                qty: qty,
+                                onChanged: (q) => widget.setQty(p, q),
+                              ),
+                            ],
+                          ),
+                        ],
+                      ),
+                    );
+                  }).toList(),
+                ),
+              ),
+            const Divider(),
+            _totalRow('Subtotal', aed(_subtotal)),
+            Row(
+              children: [
+                const Text('Discount', style: TextStyle(fontSize: 16)),
+                const SizedBox(width: 8),
+                SegmentedButton<String>(
+                  style: const ButtonStyle(
+                      visualDensity: VisualDensity.compact),
+                  segments: const [
+                    ButtonSegment(value: 'none', label: Text('নেই')),
+                    ButtonSegment(value: 'percent', label: Text('%')),
+                    ButtonSegment(value: 'amount', label: Text('AED')),
+                  ],
+                  selected: {_discountType},
+                  onSelectionChanged: (s) =>
+                      setState(() => _discountType = s.first),
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: TextField(
+                    controller: _discount,
+                    enabled: _discountType != 'none',
+                    keyboardType:
+                        const TextInputType.numberWithOptions(decimal: true),
+                    decoration: const InputDecoration(isDense: true),
+                    onChanged: (_) => setState(() {}),
+                  ),
+                ),
+              ],
+            ),
+            if (_discountAmount > 0)
+              _totalRow('Discount বাদ', '- ${aed(_discountAmount)}'),
+            _totalRow('VAT (5%, দামে সহ)', aed(_vatAmount)),
+            const SizedBox(height: 8),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+              decoration: BoxDecoration(
+                color: _green,
+                borderRadius: BorderRadius.circular(14),
+              ),
+              child: Row(
+                children: [
+                  const Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text('TOTAL',
+                          style: TextStyle(
+                              color: Colors.white,
+                              fontSize: 17,
+                              fontWeight: FontWeight.bold)),
+                      Text('Incl. VAT',
+                          style: TextStyle(color: Colors.white70, fontSize: 13)),
+                    ],
+                  ),
+                  const Spacer(),
+                  Text(aed(_total),
+                      style: const TextStyle(
+                          color: Colors.white,
+                          fontSize: 28,
+                          fontWeight: FontWeight.bold)),
+                ],
+              ),
+            ),
+            const SizedBox(height: 10),
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Expanded(
+                  child: TextField(
+                    controller: _cash,
+                    keyboardType:
+                        const TextInputType.numberWithOptions(decimal: true),
+                    decoration: const InputDecoration(
+                        labelText: 'Cash পেয়েছেন (AED)', isDense: true),
+                    onChanged: (_) => setState(() {}),
+                  ),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                        horizontal: 12, vertical: 8),
+                    decoration: BoxDecoration(
+                      color: _change < 0 && _cashValue > 0
+                          ? Colors.red.shade50
+                          : _green.withValues(alpha: 0.10),
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.end,
+                      children: [
+                        Text(
+                            _cashValue > 0 && _change < 0
+                                ? 'আরও লাগবে'
+                                : 'ফেরত (Change)',
+                            style: TextStyle(
+                                fontSize: 13, color: Colors.grey.shade700)),
+                        Text(
+                            _cashValue > 0
+                                ? aed(_change.abs())
+                                : aed(0),
+                            style: TextStyle(
+                                fontSize: 20,
+                                fontWeight: FontWeight.bold,
+                                color: _change < 0 && _cashValue > 0
+                                    ? Colors.red.shade700
+                                    : _greenDark)),
+                      ],
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 8),
+            Wrap(
+              spacing: 8,
+              children: [
+                for (final amount in [20, 50, 100, 200])
+                  ActionChip(
+                    label: Text('$amount',
+                        style: const TextStyle(
+                            fontSize: 16, fontWeight: FontWeight.bold)),
+                    backgroundColor: Colors.white,
+                    side: BorderSide(color: Colors.grey.shade400),
+                    onPressed: () => setState(
+                        () => _cash.text = amount.toStringAsFixed(2)),
+                  ),
+                ActionChip(
+                  label: const Text('Exact',
+                      style: TextStyle(
+                          fontSize: 16,
+                          fontWeight: FontWeight.bold,
+                          color: _greenDark)),
+                  backgroundColor: _green.withValues(alpha: 0.14),
+                  side: BorderSide.none,
+                  onPressed: () =>
+                      setState(() => _cash.text = _total.toStringAsFixed(2)),
+                ),
+              ],
+            ),
+            const SizedBox(height: 12),
+            Row(
+              children: [
+                Expanded(
+                  flex: 3,
+                  child: SizedBox(
+                    height: 58,
+                    child: FilledButton.icon(
+                      onPressed: _checkingOut ? null : _checkout,
+                      icon: const Icon(Icons.print, size: 26),
+                      label: FittedBox(
+                        child: Text(
+                            _checkingOut
+                                ? 'বিল হচ্ছে…'
+                                : 'PRINT BILL / বিল করুন',
+                            style: const TextStyle(
+                                fontSize: 19, fontWeight: FontWeight.bold)),
+                      ),
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  flex: 2,
+                  child: SizedBox(
+                    height: 58,
+                    child: FilledButton.icon(
+                      style:
+                          FilledButton.styleFrom(backgroundColor: _orange),
+                      onPressed: _holdBill,
+                      icon: const Icon(Icons.pause_circle, size: 26),
+                      label: const Text('HOLD',
+                          style: TextStyle(
+                              fontSize: 19, fontWeight: FontWeight.bold)),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class DashboardPage extends StatefulWidget {
+  final Api api;
+
+  /// Branch currently selected in the app (report printing
+  /// falls back to this branch's printer for "all branches").
+  final int currentBranchId;
+  const DashboardPage(
+      {super.key, required this.api, required this.currentBranchId});
+  @override
+  State<DashboardPage> createState() => _DashboardPageState();
+}
+
+class _DashboardPageState extends State<DashboardPage> {
+  /// 0 = সব branch, else branch id.
+  int _filter = 0;
+  DashboardData? _data;
+  bool _loading = true;
+  String? _error;
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  Future<void> _load() async {
+    setState(() {
+      _loading = true;
+      _error = null;
+    });
+    try {
+      final data =
+          await widget.api.fetchDashboard(_filter == 0 ? null : _filter);
+      if (mounted) setState(() => _data = data);
+    } on ApiException catch (e) {
+      if (mounted) setState(() => _error = e.message);
+    } finally {
+      if (mounted) setState(() => _loading = false);
+    }
+  }
+
+  String get _filterLabel =>
+      _filter == 0 ? 'সব branch' : branchNameFor(_filter);
+
+  String _dayLabel(String date) {
+    final dt = DateTime.tryParse(date);
+    if (dt == null) return date;
+    const days = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+    return '${days[dt.weekday - 1]}\n${dt.day}/${dt.month}';
+  }
+
+  Widget _statCard(IconData icon, String label, String value, Color color) {
+    return Card(
+      margin: EdgeInsets.zero,
+      child: Padding(
+        padding: const EdgeInsets.all(14),
+        child: Row(
+          children: [
+            Container(
+              width: 52,
+              height: 52,
+              decoration: BoxDecoration(
+                color: color.withValues(alpha: 0.14),
+                shape: BoxShape.circle,
+              ),
+              child: Icon(icon, color: color, size: 28),
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  Text(label,
+                      style: TextStyle(
+                          fontSize: 14, color: Colors.grey.shade700)),
+                  FittedBox(
+                    alignment: Alignment.centerLeft,
+                    fit: BoxFit.scaleDown,
+                    child: Text(value,
+                        style: const TextStyle(
+                            fontSize: 26, fontWeight: FontWeight.bold)),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _sectionCard(String title, List<Widget> children) {
+    return Card(
+      margin: EdgeInsets.zero,
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Text(title,
+                style: const TextStyle(
+                    fontSize: 19,
+                    fontWeight: FontWeight.bold,
+                    color: _greenDark)),
+            const SizedBox(height: 8),
+            ...children,
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _chart(List<DaySales> days) {
+    if (days.isEmpty) {
+      return const Padding(
+        padding: EdgeInsets.symmetric(vertical: 20),
+        child: Text('বিক্রির তথ্য নেই।', textAlign: TextAlign.center),
+      );
+    }
+    final maxSales =
+        days.map((d) => d.sales).fold(0.0, (a, b) => a > b ? a : b);
+    return SizedBox(
+      height: 210,
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.end,
+        children: [
+          for (var i = 0; i < days.length; i++)
+            Expanded(
+              child: Column(
+                mainAxisAlignment: MainAxisAlignment.end,
+                children: [
+                  Text(
+                    days[i].sales > 0
+                        ? days[i].sales.toStringAsFixed(0)
+                        : '0',
+                    style: TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.bold,
+                        color: i == days.length - 1
+                            ? _orange
+                            : Colors.grey.shade700),
+                  ),
+                  const SizedBox(height: 4),
+                  Container(
+                    width: 34,
+                    height: maxSales <= 0
+                        ? 6
+                        : 8 + 130 * (days[i].sales / maxSales),
+                    decoration: BoxDecoration(
+                      color: i == days.length - 1 ? _orange : _green,
+                      borderRadius:
+                          const BorderRadius.vertical(top: Radius.circular(6)),
+                    ),
+                  ),
+                  const SizedBox(height: 6),
+                  Text(_dayLabel(days[i].date),
+                      textAlign: TextAlign.center,
+                      style: const TextStyle(fontSize: 12)),
+                ],
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+
+  void _showRecentBill(RecentBill bill) {
+    // Recent bills carry no items, so show the facts only —
+    // never invent a receipt from them.
+    showDialog<void>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: Text('Receipt No ${bill.receiptNo}'),
+        content: Text(
+          'Branch: ${bill.branchName}\n'
+          'মোট: ${aed(bill.total)}\n'
+          'পণ্য: ${fmtQty(bill.itemCount)}\n'
+          'সময়: ${bill.createdAt}\n\n'
+          'পূর্ণ receipt দেখতে বিক্রি ট্যাব থেকে ওই branch-এর বিল খুলুন।',
+          style: const TextStyle(fontSize: 16),
+        ),
+        actions: [
+          FilledButton(
+              onPressed: () => Navigator.pop(context),
+              child: const Text('ঠিক আছে')),
+        ],
+      ),
+    );
+  }
+
+  String _reportText(DashboardData data) {
+    final now = DateTime.now();
+    String two(int n) => n.toString().padLeft(2, '0');
+    final t = data.today;
+    final b = StringBuffer();
+    b.writeln('TARIQ HUSSAN GROCERY');
+    b.writeln('SAJJA, SHARJAH, U.A.E');
+    b.writeln('MOB: 055 2918560');
+    b.writeln('TRN:100054762800003');
+    b.writeln('DAY END REPORT');
+    b.writeln('Branch: $_filterLabel');
+    b.writeln(
+        'Date: ${two(now.day)}/${two(now.month)}/${now.year}');
+    b.writeln('-' * 32);
+    b.writeln('Sales (AED)      ${t.sales.toStringAsFixed(2)}');
+    b.writeln('Bills            ${t.bills}');
+    b.writeln('Items            ${fmtQty(t.items)}');
+    b.writeln('VAT 5% (AED)     ${t.vat.toStringAsFixed(2)}');
+    b.writeln('Cash (AED)       ${t.cash.toStringAsFixed(2)}');
+    b.writeln('Profit (AED)     ${t.profit.toStringAsFixed(2)}');
+    b.writeln('-' * 32);
+    return b.toString();
+  }
+
+  void _showReport(DashboardData data) {
+    final text = _reportText(data);
+    final printerBranch = _filter == 0 ? widget.currentBranchId : _filter;
+    showDialog<void>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('দিন শেষের report'),
+        content: SingleChildScrollView(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              SelectableText(text,
+                  style: const TextStyle(
+                      fontFamily: 'monospace', fontSize: 14)),
+              Text(
+                  'Print হবে ${branchNameFor(printerBranch)} branch-এর printer-এ।',
+                  style: TextStyle(color: Colors.grey.shade700)),
+            ],
+          ),
+        ),
+        actions: [
+          TextButton.icon(
+            onPressed: () =>
+                Share.share(text, subject: 'Day end report — $_filterLabel'),
+            icon: const Icon(Icons.share),
+            label: const Text('Share'),
+          ),
+          FilledButton.icon(
+            onPressed: () async {
+              final settings = await PrinterSettings.load(printerBranch);
+              final error = await PrinterService.printText(text, settings);
+              if (dialogContext.mounted) {
+                showMsg(dialogContext,
+                    error ?? 'Report print হয়েছে।');
+              }
+            },
+            icon: const Icon(Icons.print),
+            label: const Text('Print'),
+          ),
+          TextButton(
+              onPressed: () => Navigator.pop(dialogContext),
+              child: const Text('বন্ধ')),
+        ],
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final data = _data;
+    return RefreshIndicator(
+      onRefresh: _load,
+      child: ListView(
+        padding: const EdgeInsets.all(14),
+        children: [
+          Row(
+            children: [
+              const Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text('Dashboard',
+                        style: TextStyle(
+                            fontSize: 24,
+                            fontWeight: FontWeight.bold,
+                            color: _greenDark)),
+                    Text('আজকের হিসাব এক নজরে',
+                        style: TextStyle(fontSize: 14)),
+                  ],
+                ),
+              ),
+              IconButton(
+                icon: const Icon(Icons.refresh, size: 28),
+                tooltip: 'আবার load করুন',
+                onPressed: _loading ? null : _load,
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            child: Row(
+              children: [
+                for (final entry in [
+                  (0, 'সব branch'),
+                  for (final b in kBranches) (b.id, b.name),
+                ]) ...[
+                  ChoiceChip(
+                    label: Text(entry.$2,
+                        style: const TextStyle(
+                            fontSize: 16, fontWeight: FontWeight.bold)),
+                    selected: _filter == entry.$1,
+                    selectedColor: _green,
+                    labelStyle: TextStyle(
+                        color:
+                            _filter == entry.$1 ? Colors.white : _greenDark),
+                    backgroundColor: Colors.white,
+                    showCheckmark: false,
+                    onSelected: (_) {
+                      setState(() => _filter = entry.$1);
+                      _load();
+                    },
+                  ),
+                  const SizedBox(width: 8),
+                ],
+              ],
+            ),
+          ),
+          const SizedBox(height: 14),
+          if (_loading && data == null)
+            const Padding(
+              padding: EdgeInsets.symmetric(vertical: 60),
+              child: Center(child: CircularProgressIndicator()),
+            )
+          else if (_error != null && data == null)
+            Card(
+              child: Padding(
+                padding: const EdgeInsets.all(20),
+                child: Column(
+                  children: [
+                    Text(_error!,
+                        textAlign: TextAlign.center,
+                        style:
+                            const TextStyle(fontSize: 16, color: Colors.red)),
+                    const SizedBox(height: 12),
+                    FilledButton(
+                        onPressed: _load, child: const Text('আবার চেষ্টা')),
+                  ],
+                ),
+              ),
+            )
+          else if (data != null) ...[
+            LayoutBuilder(
+              builder: (context, constraints) {
+                final columns = constraints.maxWidth >= 900 ? 4 : 2;
+                final cardWidth =
+                    (constraints.maxWidth - (columns - 1) * 12) / columns;
+                return Wrap(
+                  spacing: 12,
+                  runSpacing: 12,
+                  children: [
+                    SizedBox(
+                        width: cardWidth,
+                        child: _statCard(Icons.trending_up, 'আজকের বিক্রি',
+                            aed(data.today.sales), _green)),
+                    SizedBox(
+                        width: cardWidth,
+                        child: _statCard(Icons.receipt_long, 'আজকের বিল',
+                            '${data.today.bills}', _orange)),
+                    SizedBox(
+                        width: cardWidth,
+                        child: _statCard(Icons.savings, 'আজকের লাভ',
+                            aed(data.today.profit), _green)),
+                    SizedBox(
+                        width: cardWidth,
+                        child: _statCard(
+                            Icons.warning_amber,
+                            'Low stock',
+                            '${data.lowStock.length} টি',
+                            Colors.red.shade600)),
+                  ],
+                );
+              },
+            ),
+            const SizedBox(height: 14),
+            _sectionCard('শেষ ৭ দিনের বিক্রি (AED)', [_chart(data.last7Days)]),
+            const SizedBox(height: 14),
+            LayoutBuilder(
+              builder: (context, constraints) {
+                final topCard = _sectionCard('Top product (আজ)', [
+                  if (data.topProducts.isEmpty)
+                    const Text('আজ এখনো বিক্রি হয়নি।'),
+                  for (final p in data.topProducts)
+                    ListTile(
+                      contentPadding: EdgeInsets.zero,
+                      leading: const Icon(Icons.star, color: _orange),
+                      title: Text(p.name,
+                          style:
+                              const TextStyle(fontWeight: FontWeight.bold)),
+                      subtitle:
+                          Text('${fmtQty(p.qty)} ${p.unitLabel} বিক্রি'),
+                      trailing: Text(aed(p.amount),
+                          style: const TextStyle(
+                              fontWeight: FontWeight.bold, color: _greenDark)),
+                    ),
+                ]);
+                final expiryCard = _sectionCard('মেয়াদ alert', [
+                  if (data.expiryAlerts.isEmpty)
+                    const Text('মেয়াদ নিয়ে সতর্কতা নেই। ✅'),
+                  for (final e in data.expiryAlerts)
+                    ListTile(
+                      contentPadding: EdgeInsets.zero,
+                      leading: Icon(Icons.event_busy,
+                          color: e.daysLeft <= 7
+                              ? Colors.red.shade700
+                              : _orange),
+                      title: Text(e.name,
+                          style:
+                              const TextStyle(fontWeight: FontWeight.bold)),
+                      subtitle: Text(
+                          'মেয়াদ ${e.expiryDate} • Stock ${fmtQty(e.stock)}'),
+                      trailing: Container(
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 8, vertical: 3),
+                        decoration: BoxDecoration(
+                          color: (e.daysLeft <= 7
+                                  ? Colors.red.shade700
+                                  : _orange)
+                              .withValues(alpha: 0.14),
+                          borderRadius: BorderRadius.circular(999),
+                        ),
+                        child: Text(
+                            e.daysLeft < 0
+                                ? 'মেয়াদ শেষ'
+                                : '${e.daysLeft} দিন',
+                            style: TextStyle(
+                                fontWeight: FontWeight.bold,
+                                color: e.daysLeft <= 7
+                                    ? Colors.red.shade700
+                                    : _orange)),
+                      ),
+                    ),
+                ]);
+                if (constraints.maxWidth >= 900) {
+                  return Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Expanded(child: topCard),
+                      const SizedBox(width: 14),
+                      Expanded(child: expiryCard),
+                    ],
+                  );
+                }
+                return Column(
+                  children: [
+                    topCard,
+                    const SizedBox(height: 14),
+                    expiryCard,
+                  ],
+                );
+              },
+            ),
+            const SizedBox(height: 14),
+            _sectionCard('Low stock', [
+              if (data.lowStock.isEmpty) const Text('Low stock নেই। ✅'),
+              for (final item in data.lowStock)
+                ListTile(
+                  contentPadding: EdgeInsets.zero,
+                  leading: Icon(Icons.inventory_2,
+                      color: item.stock <= 0
+                          ? Colors.red.shade700
+                          : _orange),
+                  title: Text(item.name,
+                      style: const TextStyle(fontWeight: FontWeight.bold)),
+                  subtitle: Text(item.branchName.isEmpty
+                      ? 'Stock ${fmtQty(item.stock)} ${item.unitWord}'
+                      : '${item.branchName} • Stock ${fmtQty(item.stock)} ${item.unitWord}'),
+                ),
+            ]),
+            const SizedBox(height: 14),
+            _sectionCard('সাম্প্রতিক বিল', [
+              if (data.recentBills.isEmpty) const Text('এখনো কোনো বিল নেই।'),
+              for (final bill in data.recentBills)
+                ListTile(
+                  contentPadding: EdgeInsets.zero,
+                  leading: const Icon(Icons.receipt_long, color: _green),
+                  title: Text(
+                      'Receipt No ${bill.receiptNo} — ${aed(bill.total)}',
+                      style: const TextStyle(fontWeight: FontWeight.bold)),
+                  subtitle: Text(
+                      '${bill.branchName} • ${fmtQty(bill.itemCount)} পণ্য • ${bill.createdAt}'),
+                  trailing: const Icon(Icons.chevron_right),
+                  onTap: () => _showRecentBill(bill),
+                ),
+            ]),
+            const SizedBox(height: 16),
+            SizedBox(
+              height: 56,
+              child: FilledButton.icon(
+                style: FilledButton.styleFrom(backgroundColor: _orange),
+                onPressed: () => _showReport(data),
+                icon: const Icon(Icons.summarize, size: 26),
+                label: const Text('দিন শেষের report',
+                    style:
+                        TextStyle(fontSize: 19, fontWeight: FontWeight.bold)),
+              ),
+            ),
+          ],
+        ],
       ),
     );
   }
@@ -956,7 +2460,8 @@ class ReceiptPage extends StatelessWidget {
   Widget build(BuildContext context) {
     final text = buildReceiptText(sale);
     return Scaffold(
-      appBar: AppBar(title: Text('Receipt No ${sale.receiptNo}')),
+      appBar: AppBar(
+          title: Text('Receipt No ${sale.receiptNo} • ${sale.branchName}')),
       body: ListView(
         padding: const EdgeInsets.all(16),
         children: [
@@ -974,7 +2479,8 @@ class ReceiptPage extends StatelessWidget {
             height: 54,
             child: FilledButton.icon(
               onPressed: () async {
-                final settings = await PrinterSettings.load();
+                final settings =
+                    await PrinterSettings.load(sale.branchId);
                 final error =
                     await PrinterService.printSale(sale, settings);
                 if (context.mounted) {
@@ -1006,6 +2512,7 @@ class ReceiptPage extends StatelessWidget {
 
 class ProductsPage extends StatefulWidget {
   final Api api;
+  final int branchId;
   final List<Product> products;
   final double Function(int id) qtyOf;
   final void Function(Product p, double qty) setQty;
@@ -1015,6 +2522,7 @@ class ProductsPage extends StatefulWidget {
   const ProductsPage({
     super.key,
     required this.api,
+    required this.branchId,
     required this.products,
     required this.qtyOf,
     required this.setQty,
@@ -1034,6 +2542,7 @@ class _ProductsPageState extends State<ProductsPage> {
       MaterialPageRoute(
         builder: (_) => ProductFormPage(
           api: widget.api,
+          branchId: widget.branchId,
           products: widget.products,
           product: product,
         ),
@@ -1054,6 +2563,8 @@ class _ProductsPageState extends State<ProductsPage> {
         .toList();
     return Scaffold(
       floatingActionButton: FloatingActionButton.extended(
+        backgroundColor: _orange,
+        foregroundColor: Colors.white,
         onPressed: () => _openForm(),
         icon: const Icon(Icons.add),
         label: const Text('নতুন product', style: TextStyle(fontSize: 17)),
@@ -1069,6 +2580,18 @@ class _ProductsPageState extends State<ProductsPage> {
                     child: const Text('আবার চেষ্টা')),
               ],
             ),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(12, 12, 12, 0),
+            child: Align(
+              alignment: Alignment.centerLeft,
+              child: Text(
+                  'Branch: ${branchNameFor(widget.branchId)} — stock এই branch-এর',
+                  style: const TextStyle(
+                      fontSize: 16,
+                      fontWeight: FontWeight.bold,
+                      color: _greenDark)),
+            ),
+          ),
           Padding(
             padding: const EdgeInsets.all(12),
             child: TextField(
@@ -1113,9 +2636,10 @@ class _ProductsPageState extends State<ProductsPage> {
                                   MaterialPageRoute(
                                     builder: (_) => ProductDetailsPage(
                                       product: p,
+                                      branchId: widget.branchId,
                                       qtyOf: widget.qtyOf,
                                       setQty: widget.setQty,
-                                    ),
+                                      ),
                                   ),
                                 ),
                               ),
@@ -1132,12 +2656,14 @@ class _ProductsPageState extends State<ProductsPage> {
 
 class ProductFormPage extends StatefulWidget {
   final Api api;
+  final int branchId;
   final List<Product> products;
   final Product? product;
   final String? initialBarcode;
   const ProductFormPage({
     super.key,
     required this.api,
+    required this.branchId,
     required this.products,
     this.product,
     this.initialBarcode,
@@ -1379,6 +2905,7 @@ class _ProductFormPageState extends State<ProductFormPage> {
           'back_image_url': backUrl,
         },
         id: widget.product?.id,
+        branchId: widget.branchId,
       );
       if (!mounted) return;
       showMsg(context, 'Product save হয়েছে।');
@@ -1473,6 +3000,20 @@ class _ProductFormPageState extends State<ProductFormPage> {
       body: ListView(
         padding: const EdgeInsets.all(16),
         children: [
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+            decoration: BoxDecoration(
+              color: _green.withValues(alpha: 0.10),
+              borderRadius: BorderRadius.circular(12),
+            ),
+            child: Text(
+                'Branch: ${branchNameFor(widget.branchId)} — stock এই branch-এ save হবে',
+                style: const TextStyle(
+                    fontSize: 16,
+                    fontWeight: FontWeight.bold,
+                    color: _greenDark)),
+          ),
+          const SizedBox(height: 14),
           Row(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
@@ -1672,8 +3213,8 @@ class _ProductFormPageState extends State<ProductFormPage> {
                   keyboardType:
                       const TextInputType.numberWithOptions(decimal: true),
                   decoration: InputDecoration(
-                      labelText:
-                          _unitType == 'kg' ? 'Stock (কেজি)' : 'Stock (পিস)'),
+                      labelText: 'Stock — ${branchNameFor(widget.branchId)} '
+                          '(${_unitType == 'kg' ? 'কেজি' : 'পিস'})'),
                 ),
               ),
               const SizedBox(width: 12),
@@ -1717,12 +3258,14 @@ class _ProductFormPageState extends State<ProductFormPage> {
 }
 
 class ExpiryPage extends StatelessWidget {
+  final int branchId;
   final List<Product> products;
   final double Function(int id) qtyOf;
   final void Function(Product p, double qty) setQty;
   final Future<void> Function() onRefresh;
   const ExpiryPage({
     super.key,
+    required this.branchId,
     required this.products,
     required this.qtyOf,
     required this.setQty,
@@ -1765,7 +3308,10 @@ class ExpiryPage extends StatelessWidget {
                   onTap: () => Navigator.of(context).push(
                     MaterialPageRoute(
                       builder: (_) => ProductDetailsPage(
-                          product: p, qtyOf: qtyOf, setQty: setQty),
+                          product: p,
+                          branchId: branchId,
+                          qtyOf: qtyOf,
+                          setQty: setQty),
                     ),
                   ),
                 ),
@@ -1778,6 +3324,14 @@ class ExpiryPage extends StatelessWidget {
       onRefresh: onRefresh,
       child: ListView(
         children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 14, 16, 0),
+            child: Text('Branch: ${branchNameFor(branchId)} — মেয়াদ ও stock',
+                style: const TextStyle(
+                    fontSize: 17,
+                    fontWeight: FontWeight.bold,
+                    color: _greenDark)),
+          ),
           if (expired.isEmpty && within7.isEmpty && within30.isEmpty)
             const Padding(
               padding: EdgeInsets.all(32),
@@ -1802,12 +3356,14 @@ class ExpiryPage extends StatelessWidget {
 }
 
 class SalesPage extends StatelessWidget {
+  final int branchId;
   final List<Sale> sales;
   final bool loading;
   final String? message;
   final Future<void> Function() onRefresh;
   const SalesPage({
     super.key,
+    required this.branchId,
     required this.sales,
     required this.loading,
     required this.message,
@@ -1823,6 +3379,14 @@ class SalesPage extends StatelessWidget {
       onRefresh: onRefresh,
       child: ListView(
         children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 14, 16, 4),
+            child: Text('বিক্রি — Branch: ${branchNameFor(branchId)}',
+                style: const TextStyle(
+                    fontSize: 18,
+                    fontWeight: FontWeight.bold,
+                    color: _greenDark)),
+          ),
           if (message != null)
             Padding(
               padding: const EdgeInsets.all(16),
@@ -1842,7 +3406,7 @@ class SalesPage extends StatelessWidget {
                   title: Text('Receipt No ${s.receiptNo} — ${aed(s.total)}',
                       style: const TextStyle(fontWeight: FontWeight.bold)),
                   subtitle: Text(
-                      '${s.createdAt} • ${fmtQty(s.itemCount)} পণ্য'
+                      '${s.branchName} • ${s.createdAt} • ${fmtQty(s.itemCount)} পণ্য'
                       '${s.discountAmount > 0 ? ' • Discount ${aed(s.discountAmount)}' : ''}'),
                   trailing: const Icon(Icons.chevron_right),
                   onTap: () => Navigator.of(context).push(
@@ -1858,8 +3422,16 @@ class SalesPage extends StatelessWidget {
 
 class SettingsPage extends StatefulWidget {
   final Api api;
+
+  /// Branch selected in the app; its printer is shown first,
+  /// but any branch's printer can be set from here.
+  final int branchId;
   final VoidCallback onLogout;
-  const SettingsPage({super.key, required this.api, required this.onLogout});
+  const SettingsPage(
+      {super.key,
+      required this.api,
+      required this.branchId,
+      required this.onLogout});
   @override
   State<SettingsPage> createState() => _SettingsPageState();
 }
@@ -1869,6 +3441,7 @@ class _SettingsPageState extends State<SettingsPage> {
   final _newPin = TextEditingController();
   bool _busy = false;
   PrinterSettings _printer = const PrinterSettings();
+  late int _printerBranch = widget.branchId;
   List<dynamic> _devices = [];
   bool _loadingDevices = false;
   bool _printingTest = false;
@@ -1880,13 +3453,13 @@ class _SettingsPageState extends State<SettingsPage> {
   }
 
   Future<void> _loadPrinter() async {
-    final settings = await PrinterSettings.load();
+    final settings = await PrinterSettings.load(_printerBranch);
     if (mounted) setState(() => _printer = settings);
   }
 
   Future<void> _savePrinter(PrinterSettings settings) async {
     setState(() => _printer = settings);
-    await settings.save();
+    await settings.save(_printerBranch);
   }
 
   Future<void> _refreshDevices() async {
@@ -1970,12 +3543,42 @@ class _SettingsPageState extends State<SettingsPage> {
             ),
           ),
           const Divider(height: 48),
-          const Text('Printer (Bluetooth thermal)',
-              style: TextStyle(fontSize: 20, fontWeight: FontWeight.bold)),
+          Text(
+              'Printer — Branch: ${branchNameFor(_printerBranch)} '
+              '(Bluetooth thermal)',
+              style:
+                  const TextStyle(fontSize: 20, fontWeight: FontWeight.bold)),
           const SizedBox(height: 8),
+          const Text(
+              'প্রতিটা branch-এর printer আলাদা save হয়। কোন branch-এর '
+              'printer বসাবেন বেছে নিন:'),
+          const SizedBox(height: 8),
+          Wrap(
+            spacing: 8,
+            children: [
+              for (final b in kBranches)
+                ChoiceChip(
+                  label: Text(b.name,
+                      style: const TextStyle(
+                          fontSize: 16, fontWeight: FontWeight.bold)),
+                  selected: _printerBranch == b.id,
+                  selectedColor: _green,
+                  labelStyle: TextStyle(
+                      color:
+                          _printerBranch == b.id ? Colors.white : _greenDark),
+                  backgroundColor: Colors.white,
+                  showCheckmark: false,
+                  onSelected: (_) {
+                    setState(() => _printerBranch = b.id);
+                    _loadPrinter();
+                  },
+                ),
+            ],
+          ),
+          const SizedBox(height: 12),
           Text(_printer.mac == null
-              ? 'কোনো printer বাছাই করা নেই। Printer আগে ফোনের Bluetooth settings থেকে pair করুন, তারপর এখানে বেছে নিন।'
-              : 'বাছাই করা printer: ${_printer.name ?? ''} (${_printer.mac})'),
+              ? '${branchNameFor(_printerBranch)} branch-এর কোনো printer বাছাই করা নেই। Printer আগে ফোনের Bluetooth settings থেকে pair করুন, তারপর এখানে বেছে নিন।'
+              : '${branchNameFor(_printerBranch)} branch-এর printer: ${_printer.name ?? ''} (${_printer.mac})'),
           const SizedBox(height: 12),
           SizedBox(
             height: 52,
@@ -2051,7 +3654,7 @@ class _SettingsPageState extends State<SettingsPage> {
           ),
           const SizedBox(height: 24),
           const Text(
-              'Tariq Hussan POS v1.1.0\nServer: grocery.droplomart.com/pos'),
+              'Tariq Hussan POS v2.0.0\nServer: grocery.droplomart.com/pos'),
         ],
       ),
     );

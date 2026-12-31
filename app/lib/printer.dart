@@ -37,27 +37,43 @@ class PrinterSettings {
         autoPrint: autoPrint ?? this.autoPrint,
       );
 
-  static Future<PrinterSettings> load() async {
+  /// Settings are saved per branch (key carries the branch id),
+  /// so each counter prints to its own printer. A branch with
+  /// nothing saved yet falls back to the old single-printer
+  /// keys from before branches existed.
+  static Future<PrinterSettings> load([int branchId = 1]) async {
     final prefs = await SharedPreferences.getInstance();
+    final prefix = 'pos_printer_${branchId}_';
+    final hasOwn = prefs.containsKey('${prefix}paper') ||
+        prefs.containsKey('${prefix}mac');
+    if (!hasOwn) {
+      return PrinterSettings(
+        mac: prefs.getString('pos_printer_mac'),
+        name: prefs.getString('pos_printer_name'),
+        paperMm: prefs.getInt('pos_printer_paper') ?? 58,
+        autoPrint: prefs.getBool('pos_printer_auto') ?? true,
+      );
+    }
     return PrinterSettings(
-      mac: prefs.getString('pos_printer_mac'),
-      name: prefs.getString('pos_printer_name'),
-      paperMm: prefs.getInt('pos_printer_paper') ?? 58,
-      autoPrint: prefs.getBool('pos_printer_auto') ?? true,
+      mac: prefs.getString('${prefix}mac'),
+      name: prefs.getString('${prefix}name'),
+      paperMm: prefs.getInt('${prefix}paper') ?? 58,
+      autoPrint: prefs.getBool('${prefix}auto') ?? true,
     );
   }
 
-  Future<void> save() async {
+  Future<void> save([int branchId = 1]) async {
     final prefs = await SharedPreferences.getInstance();
+    final prefix = 'pos_printer_${branchId}_';
     if (mac == null) {
-      await prefs.remove('pos_printer_mac');
-      await prefs.remove('pos_printer_name');
+      await prefs.remove('${prefix}mac');
+      await prefs.remove('${prefix}name');
     } else {
-      await prefs.setString('pos_printer_mac', mac!);
-      await prefs.setString('pos_printer_name', name ?? '');
+      await prefs.setString('${prefix}mac', mac!);
+      await prefs.setString('${prefix}name', name ?? '');
     }
-    await prefs.setInt('pos_printer_paper', paperMm);
-    await prefs.setBool('pos_printer_auto', autoPrint);
+    await prefs.setInt('${prefix}paper', paperMm);
+    await prefs.setBool('${prefix}auto', autoPrint);
   }
 }
 
@@ -134,6 +150,24 @@ class PrinterService {
     return _send(mac, receiptBytes(sale, settings.paperMm));
   }
 
+  /// ESC/POS bytes for plain text (day-end report etc.).
+  static List<int> textBytes(String text) => <int>[
+        0x1B, 0x40, // ESC @ initialize
+        ...utf8.encode(text.endsWith('\n') ? text : '$text\n'),
+        0x0A, 0x0A, 0x0A, // feed
+        0x1D, 0x56, 0x42, 0x00, // GS V B 0 partial cut
+      ];
+
+  static Future<String?> printText(
+      String text, PrinterSettings settings) {
+    final mac = settings.mac;
+    if (mac == null || mac.isEmpty) {
+      return Future.value(
+          'কোনো printer বাছাই করা নেই। Settings থেকে printer বেছে নিন।');
+    }
+    return _send(mac, textBytes(text));
+  }
+
   static Future<String?> printTest(PrinterSettings settings) {
     final mac = settings.mac;
     if (mac == null || mac.isEmpty) {
@@ -146,7 +180,8 @@ class PrinterService {
   /// show the user, or null when printed / not configured. A printer
   /// problem must never block or undo the saved bill.
   static Future<String?> autoPrintSale(Sale sale) async {
-    final settings = await PrinterSettings.load();
+    // Print on the printer chosen for the sale's own branch.
+    final settings = await PrinterSettings.load(sale.branchId);
     if (!settings.autoPrint || settings.mac == null) return null;
     final error = await printSale(sale, settings);
     return error == null

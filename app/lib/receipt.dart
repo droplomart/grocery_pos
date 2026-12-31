@@ -23,6 +23,7 @@ String buildReceiptText(Sale sale, {int width = 32}) {
   b.writeln(_center('SAJJA, SHARJAH, U.A.E', width));
   b.writeln(_center('MOB: 055 2918560', width));
   b.writeln(_center('TRN:100054762800003', width));
+  b.writeln(_center('Branch: ${sale.branchName}', width));
   b.writeln(_line('RECEIPT NO', '${sale.receiptNo}', width));
   b.writeln(_line('Clerk: Clerk01', 'MachNo:0001', width));
   b.writeln('Description Qty Price Amount');
