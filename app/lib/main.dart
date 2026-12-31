@@ -72,6 +72,7 @@ class PosApp extends StatelessWidget {
           indicatorColor: _green.withValues(alpha: 0.16),
           labelTextStyle: WidgetStateProperty.resolveWith(
             (states) => TextStyle(
+              fontSize: 11.5,
               fontWeight: states.contains(WidgetState.selected)
                   ? FontWeight.bold
                   : FontWeight.normal,
@@ -195,6 +196,12 @@ class _RootPageState extends State<RootPage> {
   String? _salesMessage;
 
   String get _branchName => branchNameFor(_branchId);
+
+  /// "Foodstuff • Sajja, Sharjah" for a branch PIN (display name
+  /// is the branch name), "Admin • Main • Sajja, Sharjah" else.
+  String get _headerSubtitle => _displayName == _branchName
+      ? '$_branchName • Sajja, Sharjah'
+      : '$_displayName • $_branchName • Sajja, Sharjah';
 
   @override
   void initState() {
@@ -506,7 +513,7 @@ class _RootPageState extends State<RootPage> {
           children: [
             const Text('TARIQ HUSSAN GROCERY',
                 style: TextStyle(fontSize: 17, fontWeight: FontWeight.bold)),
-            Text('$_displayName • $_branchName • Sajja, Sharjah',
+            Text(_headerSubtitle,
                 style: const TextStyle(fontSize: 13)),
           ],
         ),
@@ -666,7 +673,7 @@ class _RootPageState extends State<RootPage> {
                   Padding(
                     padding: const EdgeInsets.all(16),
                     child: Text(
-                        '$_displayName • Branch: $_branchName\nSajja, Sharjah\nPOS v2.1.0',
+                        '$_headerSubtitle\nPOS v2.1.1',
                         style: const TextStyle(
                             color: Colors.white70, fontSize: 13)),
                   ),
@@ -690,7 +697,7 @@ class _RootPageState extends State<RootPage> {
                                   fontSize: 21,
                                   fontWeight: FontWeight.bold,
                                   color: _greenDark)),
-                          Text('$_displayName • $_branchName • Sajja, Sharjah',
+                          Text(_headerSubtitle,
                               style: TextStyle(
                                   fontSize: 14, color: Colors.grey.shade700)),
                         ],
@@ -1640,8 +1647,81 @@ class _BillPageState extends State<BillPage> {
 
   @override
   Widget build(BuildContext context) {
-    final wide = MediaQuery.sizeOf(context).width >= 900;
-    final gridSide = Column(
+    final width = MediaQuery.sizeOf(context).width;
+    final wide = width >= 900;
+    // Search + scan stay on top, full width, so the two columns
+    // below are purely product (left) and bill (right).
+    final searchRow = Padding(
+      padding: EdgeInsets.fromLTRB(10, wide ? 12 : 8, 10, 2),
+      child: Row(
+        children: [
+          Expanded(
+            child: TextField(
+              controller: _search,
+              decoration: const InputDecoration(
+                hintText: 'নাম / barcode দিয়ে খুঁজুন',
+                prefixIcon: Icon(Icons.search),
+                isDense: true,
+              ),
+              onChanged: (v) => setState(() => _query = v),
+            ),
+          ),
+          const SizedBox(width: 8),
+          SizedBox(
+            height: wide ? 50 : 44,
+            child: FilledButton.icon(
+              style: FilledButton.styleFrom(
+                backgroundColor: _orange,
+                padding: EdgeInsets.symmetric(horizontal: wide ? 16 : 10),
+              ),
+              onPressed: _scan,
+              icon: const Icon(Icons.barcode_reader, size: 24),
+              label: Text(wide ? 'Scan Barcode' : 'Scan',
+                  style: TextStyle(
+                      fontSize: wide ? 17 : 15,
+                      fontWeight: FontWeight.bold)),
+            ),
+          ),
+        ],
+      ),
+    );
+    final categoryRow = SizedBox(
+      height: wide ? 52 : 44,
+      child: ListView(
+        scrollDirection: Axis.horizontal,
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+        children: [
+          ChoiceChip(
+            label: Text('সব',
+                style: TextStyle(
+                    fontSize: wide ? 16 : 14, fontWeight: FontWeight.bold)),
+            selected: _category == null,
+            selectedColor: _green,
+            labelStyle:
+                TextStyle(color: _category == null ? Colors.white : _greenDark),
+            backgroundColor: Colors.white,
+            showCheckmark: false,
+            onSelected: (_) => setState(() => _category = null),
+          ),
+          for (final c in _categories) ...[
+            const SizedBox(width: 8),
+            ChoiceChip(
+              label: Text(c,
+                  style: TextStyle(
+                      fontSize: wide ? 16 : 14, fontWeight: FontWeight.bold)),
+              selected: _category == c,
+              selectedColor: _green,
+              labelStyle:
+                  TextStyle(color: _category == c ? Colors.white : _greenDark),
+              backgroundColor: Colors.white,
+              showCheckmark: false,
+              onSelected: (_) => setState(() => _category = c),
+            ),
+          ],
+        ],
+      ),
+    );
+    final productSide = Column(
       children: [
         if (widget.offlineMessage != null)
           MaterialBanner(
@@ -1652,99 +1732,51 @@ class _BillPageState extends State<BillPage> {
                   child: const Text('আবার চেষ্টা')),
             ],
           ),
-        Padding(
-          padding: const EdgeInsets.fromLTRB(12, 12, 12, 4),
-          child: Row(
-            children: [
-              Expanded(
-                child: TextField(
-                  controller: _search,
-                  decoration: const InputDecoration(
-                    hintText: 'নাম / barcode দিয়ে খুঁজুন',
-                    prefixIcon: Icon(Icons.search),
-                    isDense: true,
-                  ),
-                  onChanged: (v) => setState(() => _query = v),
-                ),
-              ),
-              const SizedBox(width: 10),
-              SizedBox(
-                height: 50,
-                child: FilledButton.icon(
-                  style: FilledButton.styleFrom(backgroundColor: _orange),
-                  onPressed: _scan,
-                  icon: const Icon(Icons.barcode_reader, size: 26),
-                  label: Text(wide ? 'Scan Barcode' : 'Scan',
-                      style: const TextStyle(
-                          fontSize: 17, fontWeight: FontWeight.bold)),
-                ),
-              ),
-            ],
-          ),
-        ),
-        SizedBox(
-          height: 52,
-          child: ListView(
-            scrollDirection: Axis.horizontal,
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-            children: [
-              ChoiceChip(
-                label: const Text('সব',
-                    style:
-                        TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
-                selected: _category == null,
-                selectedColor: _green,
-                labelStyle: TextStyle(
-                    color: _category == null ? Colors.white : _greenDark),
-                backgroundColor: Colors.white,
-                showCheckmark: false,
-                onSelected: (_) => setState(() => _category = null),
-              ),
-              for (final c in _categories) ...[
-                const SizedBox(width: 8),
-                ChoiceChip(
-                  label: Text(c,
-                      style: const TextStyle(
-                          fontSize: 16, fontWeight: FontWeight.bold)),
-                  selected: _category == c,
-                  selectedColor: _green,
-                  labelStyle: TextStyle(
-                      color: _category == c ? Colors.white : _greenDark),
-                  backgroundColor: Colors.white,
-                  showCheckmark: false,
-                  onSelected: (_) => setState(() => _category = c),
-                ),
-              ],
-            ],
-          ),
-        ),
+        categoryRow,
         Expanded(child: _productGrid()),
       ],
     );
     if (wide) {
-      return Row(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
+      return Column(
         children: [
-          Expanded(child: gridSide),
-          SizedBox(
-            width: 372,
-            child: SingleChildScrollView(
-              padding: const EdgeInsets.fromLTRB(4, 12, 12, 12),
-              child: _billPanel(),
+          searchRow,
+          Expanded(
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Expanded(child: productSide),
+                SizedBox(
+                  width: 372,
+                  child: SingleChildScrollView(
+                    padding: const EdgeInsets.fromLTRB(4, 8, 12, 12),
+                    child: _billPanel(),
+                  ),
+                ),
+              ],
             ),
           ),
         ],
       );
     }
+    // Phone portrait: still side by side, like the mockup —
+    // product left (~54%), bill right (~46%), each scrolling on
+    // its own; the bill never covers the products.
     return Column(
       children: [
-        Expanded(child: gridSide),
-        ConstrainedBox(
-          constraints: BoxConstraints(
-              maxHeight: MediaQuery.sizeOf(context).height * 0.48),
-          child: SingleChildScrollView(
-            padding: const EdgeInsets.fromLTRB(8, 4, 8, 8),
-            child: _billPanel(),
+        searchRow,
+        Expanded(
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Expanded(flex: 54, child: productSide),
+              Expanded(
+                flex: 46,
+                child: SingleChildScrollView(
+                  padding: const EdgeInsets.fromLTRB(2, 6, 8, 8),
+                  child: _billPanel(compact: true),
+                ),
+              ),
+            ],
           ),
         ),
       ],
@@ -1769,16 +1801,17 @@ class _BillPageState extends State<BillPage> {
     return LayoutBuilder(
       builder: (context, constraints) {
         final w = constraints.maxWidth;
-        final columns = w >= 950 ? 4 : (w >= 640 ? 3 : 2);
+        final columns = w >= 950 ? 4 : (w >= 640 ? 3 : (w >= 330 ? 2 : 1));
         return RefreshIndicator(
           onRefresh: widget.onRefresh,
           child: GridView.builder(
-            padding: const EdgeInsets.all(12),
+            padding: EdgeInsets.all(columns == 1 ? 8 : 12),
             gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
               crossAxisCount: columns,
-              crossAxisSpacing: 12,
-              mainAxisSpacing: 12,
-              childAspectRatio: columns >= 3 ? 0.82 : 0.74,
+              crossAxisSpacing: columns == 1 ? 8 : 12,
+              mainAxisSpacing: columns == 1 ? 8 : 12,
+              childAspectRatio:
+                  columns >= 3 ? 0.82 : (columns == 2 ? 0.74 : 0.88),
             ),
             itemCount: list.length,
             itemBuilder: (context, i) => _productCard(list[i]),
@@ -1789,6 +1822,7 @@ class _BillPageState extends State<BillPage> {
   }
 
   Widget _productCard(Product p) {
+    final compact = MediaQuery.sizeOf(context).width < 900;
     final qty = widget.qtyOf(p.id);
     final low = p.stock <= 5;
     final badgeColor = p.stock <= 0
@@ -1829,8 +1863,8 @@ class _BillPageState extends State<BillPage> {
                   ),
                 ),
                 Positioned(
-                  left: 8,
-                  top: 8,
+                  left: compact ? 5 : 8,
+                  top: compact ? 5 : 8,
                   child: Container(
                     padding:
                         const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
@@ -1842,22 +1876,23 @@ class _BillPageState extends State<BillPage> {
                         style: TextStyle(
                             color: badgeColor,
                             fontWeight: FontWeight.bold,
-                            fontSize: 13)),
+                            fontSize: compact ? 11 : 13)),
                   ),
                 ),
               ],
             ),
           ),
           Padding(
-            padding: const EdgeInsets.all(8),
+            padding: EdgeInsets.all(compact ? 6 : 8),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(p.name,
                     maxLines: 2,
                     overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(
-                        fontWeight: FontWeight.bold, fontSize: 16)),
+                    style: TextStyle(
+                        fontWeight: FontWeight.bold,
+                        fontSize: compact ? 14 : 16)),
                 if (p.category != null && p.category!.trim().isNotEmpty)
                   Text(p.category!.trim(),
                       maxLines: 1,
@@ -1865,13 +1900,16 @@ class _BillPageState extends State<BillPage> {
                       style: TextStyle(
                           fontSize: 13, color: Colors.grey.shade600)),
                 Text(p.priceLabel(aed),
-                    style: const TextStyle(
-                        fontSize: 16,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                        fontSize: compact ? 14 : 16,
                         fontWeight: FontWeight.bold,
                         color: _greenDark)),
-                const SizedBox(height: 6),
+                SizedBox(height: compact ? 4 : 6),
                 Center(
                   child: QtyStepper(
+                    compact: compact,
                     product: p,
                     qty: qty,
                     onChanged: (q) => widget.setQty(p, q),
@@ -1885,43 +1923,53 @@ class _BillPageState extends State<BillPage> {
     );
   }
 
-  Widget _totalRow(String label, String value, {bool bold = false}) {
+  Widget _totalRow(String label, String value,
+      {bool bold = false, bool compact = false}) {
+    final size = compact ? 13.5 : 16.0;
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 2),
       child: Row(
         children: [
-          Text(label,
-              style: TextStyle(
-                  fontSize: 16,
-                  fontWeight: bold ? FontWeight.bold : FontWeight.normal)),
-          const Spacer(),
+          Flexible(
+            child: Text(label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                    fontSize: size,
+                    fontWeight: bold ? FontWeight.bold : FontWeight.normal)),
+          ),
+          const SizedBox(width: 6),
           Text(value,
               style: TextStyle(
-                  fontSize: 16,
+                  fontSize: size,
                   fontWeight: bold ? FontWeight.bold : FontWeight.normal)),
         ],
       ),
     );
   }
 
-  Widget _billPanel() {
+  Widget _billPanel({bool compact = false}) {
     final branchName = branchNameFor(widget.branchId);
     return Card(
       margin: EdgeInsets.zero,
       child: Padding(
-        padding: const EdgeInsets.all(14),
+        padding: EdgeInsets.all(compact ? 9 : 14),
         child: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             Row(
               children: [
-                const Text('Current Bill',
-                    style: TextStyle(
-                        fontSize: 21,
-                        fontWeight: FontWeight.bold,
-                        color: _greenDark)),
-                const SizedBox(width: 8),
+                Flexible(
+                  child: Text('Current Bill',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                          fontSize: compact ? 16 : 21,
+                          fontWeight: FontWeight.bold,
+                          color: _greenDark)),
+                ),
+                SizedBox(width: compact ? 4 : 8),
                 Container(
                   padding:
                       const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
@@ -1930,21 +1978,33 @@ class _BillPageState extends State<BillPage> {
                     borderRadius: BorderRadius.circular(999),
                   ),
                   child: Text(branchName,
-                      style: const TextStyle(
-                          color: _greenDark, fontWeight: FontWeight.bold)),
+                      style: TextStyle(
+                          color: _greenDark,
+                          fontWeight: FontWeight.bold,
+                          fontSize: compact ? 11 : 14)),
                 ),
                 const Spacer(),
                 Badge(
                   isLabelVisible: _visibleHeld.isNotEmpty,
                   label: Text('${_visibleHeld.length}'),
-                  child: OutlinedButton.icon(
-                    onPressed: _showHeld,
-                    icon: const Icon(Icons.pause_circle, color: _orange),
-                    label: const Text('Held'),
-                  ),
+                  child: compact
+                      ? IconButton(
+                          onPressed: _showHeld,
+                          tooltip: 'Held বিল',
+                          visualDensity: VisualDensity.compact,
+                          icon: const Icon(Icons.pause_circle,
+                              color: _orange, size: 24),
+                        )
+                      : OutlinedButton.icon(
+                          onPressed: _showHeld,
+                          icon:
+                              const Icon(Icons.pause_circle, color: _orange),
+                          label: const Text('Held'),
+                        ),
                 ),
                 IconButton(
                   icon: const Icon(Icons.delete_outline),
+                  visualDensity: VisualDensity.compact,
                   tooltip: 'বিল খালি করুন',
                   onPressed: widget.cart.isEmpty ? null : _clearBill,
                 ),
@@ -1952,11 +2012,11 @@ class _BillPageState extends State<BillPage> {
             ),
             const Divider(),
             if (_cartProducts.isEmpty)
-              const Padding(
-                padding: EdgeInsets.symmetric(vertical: 14),
-                child: Text('বিলে এখনো কিছু নেই — product-এ + চাপুন।',
+              Padding(
+                padding: EdgeInsets.symmetric(vertical: compact ? 10 : 14),
+                child: Text('বিলে এখনো কিছু নেই — বামে product-এ + চাপুন।',
                     textAlign: TextAlign.center,
-                    style: TextStyle(fontSize: 16)),
+                    style: TextStyle(fontSize: compact ? 13.5 : 16)),
               )
             else
               ConstrainedBox(
@@ -1976,13 +2036,13 @@ class _BillPageState extends State<BillPage> {
                                 child: Text(p.name,
                                     maxLines: 1,
                                     overflow: TextOverflow.ellipsis,
-                                    style: const TextStyle(
-                                        fontSize: 16,
+                                    style: TextStyle(
+                                        fontSize: compact ? 13.5 : 16,
                                         fontWeight: FontWeight.bold)),
                               ),
                               Text(aed(p.amountFor(qty)),
-                                  style: const TextStyle(
-                                      fontSize: 16,
+                                  style: TextStyle(
+                                      fontSize: compact ? 13.5 : 16,
                                       fontWeight: FontWeight.bold)),
                               IconButton(
                                 icon: const Icon(Icons.close, size: 20),
@@ -1994,16 +2054,23 @@ class _BillPageState extends State<BillPage> {
                           ),
                           Row(
                             children: [
-                              Text(p.priceLabel(aed),
-                                  style: TextStyle(
-                                      color: Colors.grey.shade700,
-                                      fontSize: 14)),
-                              const Spacer(),
-                              QtyStepper(
-                                compact: true,
-                                product: p,
-                                qty: qty,
-                                onChanged: (q) => widget.setQty(p, q),
+                              Flexible(
+                                child: Text(p.priceLabel(aed),
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                        color: Colors.grey.shade700,
+                                        fontSize: compact ? 12 : 14)),
+                              ),
+                              const SizedBox(width: 4),
+                              FittedBox(
+                                fit: BoxFit.scaleDown,
+                                child: QtyStepper(
+                                  compact: true,
+                                  product: p,
+                                  qty: qty,
+                                  onChanged: (q) => widget.setQty(p, q),
+                                ),
                               ),
                             ],
                           ),
@@ -2014,76 +2081,153 @@ class _BillPageState extends State<BillPage> {
                 ),
               ),
             const Divider(),
-            _totalRow('Subtotal', aed(_subtotal)),
-            Row(
-              children: [
-                const Text('Discount', style: TextStyle(fontSize: 16)),
-                const SizedBox(width: 8),
-                SegmentedButton<String>(
-                  style: const ButtonStyle(
-                      visualDensity: VisualDensity.compact),
-                  segments: const [
-                    ButtonSegment(value: 'none', label: Text('নেই')),
-                    ButtonSegment(value: 'percent', label: Text('%')),
-                    ButtonSegment(value: 'amount', label: Text('AED')),
-                  ],
-                  selected: {_discountType},
-                  onSelectionChanged: (s) =>
-                      setState(() => _discountType = s.first),
-                ),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: TextField(
-                    controller: _discount,
-                    enabled: _discountType != 'none',
-                    keyboardType:
-                        const TextInputType.numberWithOptions(decimal: true),
-                    decoration: const InputDecoration(isDense: true),
-                    onChanged: (_) => setState(() {}),
+            _totalRow('Subtotal', aed(_subtotal), compact: compact),
+            if (compact) ...[
+              const Text('Discount',
+                  style: TextStyle(fontSize: 13.5)),
+              const SizedBox(height: 4),
+              SegmentedButton<String>(
+                style: const ButtonStyle(
+                    visualDensity: VisualDensity.compact,
+                    padding: WidgetStatePropertyAll(
+                        EdgeInsets.symmetric(horizontal: 4))),
+                segments: const [
+                  ButtonSegment(value: 'none', label: Text('নেই')),
+                  ButtonSegment(value: 'percent', label: Text('%')),
+                  ButtonSegment(value: 'amount', label: Text('AED')),
+                ],
+                selected: {_discountType},
+                onSelectionChanged: (s) =>
+                    setState(() => _discountType = s.first),
+              ),
+              const SizedBox(height: 6),
+              TextField(
+                controller: _discount,
+                enabled: _discountType != 'none',
+                keyboardType:
+                    const TextInputType.numberWithOptions(decimal: true),
+                decoration: const InputDecoration(
+                    isDense: true, hintText: 'Discount-এর পরিমাণ'),
+                onChanged: (_) => setState(() {}),
+              ),
+            ] else
+              Row(
+                children: [
+                  const Text('Discount', style: TextStyle(fontSize: 16)),
+                  const SizedBox(width: 8),
+                  SegmentedButton<String>(
+                    style: const ButtonStyle(
+                        visualDensity: VisualDensity.compact),
+                    segments: const [
+                      ButtonSegment(value: 'none', label: Text('নেই')),
+                      ButtonSegment(value: 'percent', label: Text('%')),
+                      ButtonSegment(value: 'amount', label: Text('AED')),
+                    ],
+                    selected: {_discountType},
+                    onSelectionChanged: (s) =>
+                        setState(() => _discountType = s.first),
                   ),
-                ),
-              ],
-            ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: TextField(
+                      controller: _discount,
+                      enabled: _discountType != 'none',
+                      keyboardType: const TextInputType.numberWithOptions(
+                          decimal: true),
+                      decoration: const InputDecoration(isDense: true),
+                      onChanged: (_) => setState(() {}),
+                    ),
+                  ),
+                ],
+              ),
             if (_discountAmount > 0)
-              _totalRow('Discount বাদ', '- ${aed(_discountAmount)}'),
-            _totalRow('VAT (5%, দামে সহ)', aed(_vatAmount)),
+              _totalRow('Discount বাদ', '- ${aed(_discountAmount)}',
+                  compact: compact),
+            _totalRow('VAT (5%, দামে সহ)', aed(_vatAmount), compact: compact),
             const SizedBox(height: 8),
             Container(
-              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+              padding: EdgeInsets.symmetric(
+                  horizontal: compact ? 10 : 14, vertical: compact ? 8 : 10),
               decoration: BoxDecoration(
                 color: _green,
                 borderRadius: BorderRadius.circular(14),
               ),
               child: Row(
                 children: [
-                  const Column(
+                  Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Text('TOTAL',
                           style: TextStyle(
                               color: Colors.white,
-                              fontSize: 17,
+                              fontSize: compact ? 14 : 17,
                               fontWeight: FontWeight.bold)),
                       Text('Incl. VAT',
-                          style: TextStyle(color: Colors.white70, fontSize: 13)),
+                          style: TextStyle(
+                              color: Colors.white70,
+                              fontSize: compact ? 11 : 13)),
                     ],
                   ),
                   const Spacer(),
-                  Text(aed(_total),
-                      style: const TextStyle(
-                          color: Colors.white,
-                          fontSize: 28,
-                          fontWeight: FontWeight.bold)),
+                  Flexible(
+                    child: FittedBox(
+                      fit: BoxFit.scaleDown,
+                      child: Text(aed(_total),
+                          style: TextStyle(
+                              color: Colors.white,
+                              fontSize: compact ? 21 : 28,
+                              fontWeight: FontWeight.bold)),
+                    ),
+                  ),
                 ],
               ),
             ),
             const SizedBox(height: 10),
-            Row(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Expanded(
-                  child: TextField(
-                    controller: _cash,
+            if (compact) ...[
+              TextField(
+                controller: _cash,
+                keyboardType:
+                    const TextInputType.numberWithOptions(decimal: true),
+                decoration: const InputDecoration(
+                    labelText: 'Cash পেয়েছেন (AED)', isDense: true),
+                onChanged: (_) => setState(() {}),
+              ),
+              const SizedBox(height: 8),
+              Container(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+                decoration: BoxDecoration(
+                  color: _change < 0 && _cashValue > 0
+                      ? Colors.red.shade50
+                      : _green.withValues(alpha: 0.10),
+                  borderRadius: BorderRadius.circular(12),
+                ),
+                child: Row(
+                  children: [
+                    Text(
+                        _cashValue > 0 && _change < 0
+                            ? 'আরও লাগবে'
+                            : 'ফেরত (Change)',
+                        style: TextStyle(
+                            fontSize: 12.5, color: Colors.grey.shade700)),
+                    const Spacer(),
+                    Text(_cashValue > 0 ? aed(_change.abs()) : aed(0),
+                        style: TextStyle(
+                            fontSize: 17,
+                            fontWeight: FontWeight.bold,
+                            color: _change < 0 && _cashValue > 0
+                                ? Colors.red.shade700
+                                : _greenDark)),
+                  ],
+                ),
+              ),
+            ] else
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Expanded(
+                    child: TextField(
+                      controller: _cash,
                     keyboardType:
                         const TextInputType.numberWithOptions(decimal: true),
                     decoration: const InputDecoration(
@@ -2134,17 +2278,18 @@ class _BillPageState extends State<BillPage> {
                 for (final amount in [20, 50, 100, 200])
                   ActionChip(
                     label: Text('$amount',
-                        style: const TextStyle(
-                            fontSize: 16, fontWeight: FontWeight.bold)),
+                        style: TextStyle(
+                            fontSize: compact ? 13.5 : 16,
+                            fontWeight: FontWeight.bold)),
                     backgroundColor: Colors.white,
                     side: BorderSide(color: Colors.grey.shade400),
                     onPressed: () => setState(
                         () => _cash.text = amount.toStringAsFixed(2)),
                   ),
                 ActionChip(
-                  label: const Text('Exact',
+                  label: Text('Exact',
                       style: TextStyle(
-                          fontSize: 16,
+                          fontSize: compact ? 13.5 : 16,
                           fontWeight: FontWeight.bold,
                           color: _greenDark)),
                   backgroundColor: _green.withValues(alpha: 0.14),
@@ -2160,17 +2305,20 @@ class _BillPageState extends State<BillPage> {
                 Expanded(
                   flex: 3,
                   child: SizedBox(
-                    height: 58,
+                    height: compact ? 50 : 58,
                     child: FilledButton.icon(
                       onPressed: _checkingOut ? null : _checkout,
-                      icon: const Icon(Icons.print, size: 26),
+                      icon: Icon(Icons.print, size: compact ? 21 : 26),
                       label: FittedBox(
                         child: Text(
                             _checkingOut
                                 ? 'বিল হচ্ছে…'
-                                : 'PRINT BILL / বিল করুন',
-                            style: const TextStyle(
-                                fontSize: 19, fontWeight: FontWeight.bold)),
+                                : (compact
+                                    ? 'PRINT BILL'
+                                    : 'PRINT BILL / বিল করুন'),
+                            style: TextStyle(
+                                fontSize: compact ? 15 : 19,
+                                fontWeight: FontWeight.bold)),
                       ),
                     ),
                   ),
@@ -2179,15 +2327,16 @@ class _BillPageState extends State<BillPage> {
                 Expanded(
                   flex: 2,
                   child: SizedBox(
-                    height: 58,
+                    height: compact ? 50 : 58,
                     child: FilledButton.icon(
                       style:
                           FilledButton.styleFrom(backgroundColor: _orange),
                       onPressed: _holdBill,
-                      icon: const Icon(Icons.pause_circle, size: 26),
-                      label: const Text('HOLD',
+                      icon: Icon(Icons.pause_circle, size: compact ? 21 : 26),
+                      label: Text('HOLD',
                           style: TextStyle(
-                              fontSize: 19, fontWeight: FontWeight.bold)),
+                              fontSize: compact ? 15 : 19,
+                              fontWeight: FontWeight.bold)),
                     ),
                   ),
                 ),
