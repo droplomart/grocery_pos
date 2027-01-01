@@ -20,8 +20,9 @@ String? normalizeImageUrl(String? url) {
   return '$host/pos$path';
 }
 
-/// One shop branch. Product list is shared; stock, sales,
-/// receipt numbers and the chosen printer are per branch.
+/// One shop branch. Product list AND stock are shared by all
+/// shops (Admin sets one stock); sales, receipt numbers and the
+/// chosen printer are per branch.
 class Branch {
   final int id;
   final String name;
@@ -118,7 +119,7 @@ class Product {
   final String? frontImageUrl;
   final String? backImageUrl;
 
-  /// Branch this product row's stock belongs to.
+  /// Branch the list was fetched for; stock itself is shared.
   final int branchId;
   final String branchName;
 

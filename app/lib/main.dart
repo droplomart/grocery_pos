@@ -2,7 +2,9 @@ import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:flutter/foundation.dart';
+import 'package:audioplayers/audioplayers.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:mobile_scanner/mobile_scanner.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -435,6 +437,9 @@ class _RootPageState extends State<RootPage> {
   void _selectTab(int i) {
     setState(() => _tab = i);
     if (i == 0) setState(() => _dashboardReload++);
+    // Products/stock are shared: refresh so a product Admin just
+    // added (or stock just sold elsewhere) shows up at once.
+    if (i == 1 || i == 2 || i == 3) _loadProducts();
     if (i == 4) _loadSales();
   }
 
@@ -1168,6 +1173,28 @@ class _ProductDetailsPageState extends State<ProductDetailsPage> {
   }
 }
 
+/// Scanner beep: a short tone + vibration on every successful
+/// scan, with a cooldown so rapid repeat scans do not stack up.
+final AudioPlayer _beepPlayer = AudioPlayer();
+DateTime? _lastBeepAt;
+
+void playScanBeep() {
+  final now = DateTime.now();
+  if (_lastBeepAt != null &&
+      now.difference(_lastBeepAt!) < const Duration(milliseconds: 800)) {
+    return;
+  }
+  _lastBeepAt = now;
+  HapticFeedback.mediumImpact();
+  _beepPlayer.stop().then((_) => _beepPlayer.play(
+        AssetSource('beep.wav'),
+        volume: 1.0,
+        mode: PlayerMode.lowLatency,
+      )).catchError((_) {
+    // Sound must never break scanning; vibration already fired.
+  });
+}
+
 class ScannerPage extends StatefulWidget {
   const ScannerPage({super.key});
   @override
@@ -1206,6 +1233,7 @@ class _ScannerPageState extends State<ScannerPage> {
             final value = barcode.rawValue;
             if (value != null && value.isNotEmpty) {
               _done = true;
+              playScanBeep();
               Navigator.of(context).pop(value);
               return;
             }
@@ -3014,7 +3042,7 @@ class _ProductsPageState extends State<ProductsPage> {
             child: Align(
               alignment: Alignment.centerLeft,
               child: Text(
-                  'Branch: ${branchNameFor(widget.branchId)} — stock এই branch-এর',
+                  'Branch: ${branchNameFor(widget.branchId)} — product ও stock সব দোকানে একই',
                   style: const TextStyle(
                       fontSize: 16,
                       fontWeight: FontWeight.bold,
@@ -3405,7 +3433,7 @@ class _ProductFormPageState extends State<ProductFormPage> {
         branchId: widget.branchId,
       );
       if (!mounted) return;
-      showMsg(context, 'Product save হয়েছে।');
+      showMsg(context, 'Product save হয়েছে — সব দোকানে একই stock দেখাবে।');
       Navigator.of(context).pop(true);
     } on ApiException catch (e) {
       if (mounted) showMsg(context, e.message);
@@ -3504,7 +3532,7 @@ class _ProductFormPageState extends State<ProductFormPage> {
               borderRadius: BorderRadius.circular(12),
             ),
             child: Text(
-                'Branch: ${branchNameFor(widget.branchId)} — stock এই branch-এ save হবে',
+                'Product ও stock সব দোকানে (Main, Branch 1, Foodstuff) একই যাবে',
                 style: const TextStyle(
                     fontSize: 16,
                     fontWeight: FontWeight.bold,
@@ -3710,7 +3738,7 @@ class _ProductFormPageState extends State<ProductFormPage> {
                   keyboardType:
                       const TextInputType.numberWithOptions(decimal: true),
                   decoration: InputDecoration(
-                      labelText: 'Stock — ${branchNameFor(widget.branchId)} '
+                      labelText: 'Stock — সব দোকানে একই '
                           '(${_unitType == 'kg' ? 'কেজি' : 'পিস'})'),
                 ),
               ),
