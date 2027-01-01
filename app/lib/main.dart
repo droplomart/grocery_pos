@@ -3191,34 +3191,96 @@ class _ProductFormPageState extends State<ProductFormPage> {
     );
   }
 
-  Future<Uint8List?> _pickBytes() async {
+  Future<Uint8List?> _pickBytes({bool preserveOriginal = false}) async {
     final source = await _chooseSource();
     if (source == null) return null;
-    final file = await _picker.pickImage(
-      source: source,
-      maxWidth: 1600,
-      maxHeight: 1600,
-      imageQuality: 85,
-    );
+    // The main product photo may already have a white background made
+    // by the user, so keep its bytes exactly as picked: no resizing
+    // and no re-compression. Label photos keep the smaller size.
+    final file = preserveOriginal
+        ? await _picker.pickImage(source: source)
+        : await _picker.pickImage(
+            source: source,
+            maxWidth: 1600,
+            maxHeight: 1600,
+            imageQuality: 85,
+          );
     if (file == null) return null;
     return file.readAsBytes();
   }
 
   Future<void> _pickMain() async {
-    final bytes = await _pickBytes();
+    final bytes = await _pickBytes(preserveOriginal: true);
     if (bytes == null || !mounted) return;
     setState(() => _busy = true);
+    Uint8List white;
     try {
-      final white = await compute(whitenBackground, bytes);
-      if (mounted) {
-        setState(() {
-          _mainBytes = white;
-          _mainUrl = null;
-        });
-      }
+      white = await compute(whitenBackground, bytes);
     } finally {
       if (mounted) setState(() => _busy = false);
     }
+    if (!mounted) return;
+    // Let the user choose. The original photo is the default: the
+    // user prepares the white background himself before uploading,
+    // so his image must be saved unchanged unless he taps the
+    // whitened option.
+    final useWhite = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('কোন ছবিটা রাখবেন?'),
+        content: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Expanded(
+              child: InkWell(
+                onTap: () => Navigator.pop(context, false),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Image.memory(bytes, height: 140, fit: BoxFit.contain),
+                    const SizedBox(height: 6),
+                    const Text('আসল ছবি (কোনো বদল নয়)',
+                        textAlign: TextAlign.center,
+                        style: TextStyle(fontWeight: FontWeight.bold)),
+                  ],
+                ),
+              ),
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: InkWell(
+                onTap: () => Navigator.pop(context, true),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Image.memory(white, height: 140, fit: BoxFit.contain),
+                    const SizedBox(height: 6),
+                    const Text('সাদা background',
+                        textAlign: TextAlign.center,
+                        style: TextStyle(fontWeight: FontWeight.bold)),
+                  ],
+                ),
+              ),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('সাদা background'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('আসল ছবি (কোনো বদল নয়)'),
+          ),
+        ],
+      ),
+    );
+    if (useWhite == null || !mounted) return;
+    setState(() {
+      _mainBytes = useWhite ? white : bytes;
+      _mainUrl = null;
+    });
   }
 
   Future<void> _pickLabel({required bool front}) async {
@@ -3310,9 +3372,10 @@ class _ProductFormPageState extends State<ProductFormPage> {
       if (_mainBytes != null) {
         mainUrl = await widget.api.uploadPhoto(_mainBytes!, 'main.jpg');
       } else if (mainUrl == null && _frontBytes != null) {
-        // No main photo: use the front photo, whitened, as main.
-        final white = await compute(whitenBackground, _frontBytes!);
-        mainUrl = await widget.api.uploadPhoto(white, 'main.jpg');
+        // No main photo: use the front photo unchanged as main.
+        // The user prepares the white background himself, so the
+        // app must not alter his image on its own.
+        mainUrl = await widget.api.uploadPhoto(_frontBytes!, 'main.jpg');
       }
       await widget.api.saveProduct(
         {
